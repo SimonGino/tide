@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v${{ inputs.version }}"
+            VER="${{ inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Package DMG & ZIP
+        run: |
+          chmod +x scripts/bundle-app.sh scripts/package-dmg.sh
+          ./scripts/package-dmg.sh "${{ steps.meta.outputs.version }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Tide ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ## 安装说明（macOS 15+）
+
+            1. 下载下方 `.dmg`（或 `.zip`），将 `Tide.app` 拖入 `/Applications`。
+            2. 由于本项目为个人免费开源应用，暂未购买 Apple Developer 证书公证，首次运行前请在终端执行以下命令解除 macOS Gatekeeper 隔离标记：
+
+            ```bash
+            sudo xattr -r -d com.apple.quarantine /Applications/Tide.app
+            ```
+
+            如不希望运行 `xattr`，也可直接 clone 本仓库后在本机运行 `./scripts/bundle-app.sh release` 自行编译。
+          files: |
+            dist/Tide-v*.dmg
+            dist/Tide-v*.zip
+            dist/SHA256SUMS.txt
