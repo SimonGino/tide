@@ -2,10 +2,52 @@ import AppKit
 import SwiftUI
 import TideCore
 
+@MainActor
+final class TideAppDelegate: NSObject, NSApplicationDelegate {
+    private var appState: TideAppState?
+    private var menuBarController: MenuBarPanelController?
+    private var settingsWindow: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        let isDemo = CommandLine.arguments.contains("--demo")
+        let state = TideAppState(demoMode: isDemo)
+        self.appState = state
+
+        self.menuBarController = MenuBarPanelController(
+            appState: state,
+            onOpenSettings: { [weak self] in
+                self?.openSettingsWindow()
+            },
+            onQuit: {
+                NSApp.terminate(nil)
+            }
+        )
+    }
+
+    private func openSettingsWindow() {
+        guard let appState else { return }
+        if let existing = settingsWindow {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let hosting = NSHostingController(rootView: SettingsView(appState: appState))
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "Tide 设置"
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.settingsWindow = window
+    }
+}
+
 @main
 struct TideApp: App {
-    @State private var appState: TideAppState
-    @Environment(\.openWindow) private var openWindow
+    @NSApplicationDelegateAdaptor(TideAppDelegate.self) private var appDelegate
 
     init() {
         let args = CommandLine.arguments
@@ -16,46 +58,12 @@ struct TideApp: App {
             }
             Foundation.exit(0)
         }
-        let isDemo = args.contains("--demo")
-        _appState = State(initialValue: TideAppState(demoMode: isDemo))
     }
 
     var body: some Scene {
-        MenuBarExtra {
-            PopoverContentView(
-                groups: appState.visibleProviderGroups,
-                selectedAccountByProvider: appState.preferences.selectedAccountByProvider,
-                lowThresholdPercent: appState.preferences.lowThresholdPercent,
-                isRefreshing: appState.isRefreshing,
-                lastUpdated: appState.lastUpdated,
-                now: Date(),
-                onSelectAccount: { provider, id in
-                    appState.selectAccount(provider: provider, id: id)
-                },
-                onRefresh: {
-                    Task { await appState.refreshNow(manual: true) }
-                },
-                onOpenSettings: {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "settings")
-                },
-                onQuit: {
-                    NSApp.terminate(nil)
-                }
-            )
-            .onAppear {
-                Task { await appState.bootstrapIfNeeded() }
-            }
-        } label: {
-            Image(systemName: "water.waves")
-                .accessibilityLabel("Tide")
+        Settings {
+            EmptyView()
         }
-        .menuBarExtraStyle(.window)
-
-        Window("Tide 设置", id: "settings") {
-            SettingsView(appState: appState)
-        }
-        .windowResizability(.contentSize)
     }
 
     @MainActor
