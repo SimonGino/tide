@@ -9,29 +9,6 @@ public enum MultiAccountLayoutStyle: String, Codable, CaseIterable, Identifiable
     public var id: Self { self }
 }
 
-public enum QuotaDisplayMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    /// Display remaining quota percentage (default).
-    case remaining
-    /// Display used quota percentage (`100 - remaining`).
-    case used
-
-    public var id: Self { self }
-
-    public func displayedPercent(fromRemaining remainingPercent: Double) -> Double {
-        let clamped = min(max(remainingPercent, 0), 100)
-        switch self {
-        case .remaining:
-            return clamped
-        case .used:
-            return max(0, 100 - clamped)
-        }
-    }
-
-    public func barFraction(fromRemaining remainingPercent: Double) -> Double {
-        min(max(displayedPercent(fromRemaining: remainingPercent) / 100.0, 0.0), 1.0)
-    }
-}
-
 public enum MenuBarQuotaDisplay: Codable, Equatable, Hashable, Sendable {
     case off
     case tightest
@@ -131,6 +108,9 @@ public struct TidePreferences: Codable, Equatable, Sendable {
     public var proxyMode: ProxyMode
     public var proxyURL: String
     public var selectedAccountByProvider: [ProviderID: UUID]
+    public var remoteServerEnabled: Bool
+    public var remoteServerPort: Int
+    public var webhookAlert: WebhookAlertConfig
 
     public init(
         accounts: [AccountIdentity] = AccountIdentity.defaultAccounts(),
@@ -145,7 +125,10 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         refreshIntervalSeconds: Int = 300,
         proxyMode: ProxyMode = .system,
         proxyURL: String = "",
-        selectedAccountByProvider: [ProviderID: UUID] = [:]
+        selectedAccountByProvider: [ProviderID: UUID] = [:],
+        remoteServerEnabled: Bool = false,
+        remoteServerPort: Int = 18421,
+        webhookAlert: WebhookAlertConfig = WebhookAlertConfig()
     ) {
         self.accounts = accounts
         self.allowClaudeKeychainRead = allowClaudeKeychainRead
@@ -160,6 +143,13 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         self.proxyMode = proxyMode
         self.proxyURL = proxyURL
         self.selectedAccountByProvider = selectedAccountByProvider
+        self.remoteServerEnabled = remoteServerEnabled
+        self.remoteServerPort = Self.sanitizedPort(remoteServerPort)
+        self.webhookAlert = webhookAlert
+    }
+
+    public static func sanitizedPort(_ raw: Int) -> Int {
+        (1024...65535).contains(raw) ? raw : 18421
     }
 
     enum CodingKeys: String, CodingKey {
@@ -176,6 +166,9 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         case proxyMode
         case proxyURL
         case selectedAccountByProvider
+        case remoteServerEnabled
+        case remoteServerPort
+        case webhookAlert
     }
 
     public init(from decoder: Decoder) throws {
@@ -199,6 +192,10 @@ public struct TidePreferences: Codable, Equatable, Sendable {
             self.proxyMode = decodedProxyURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .system : .custom
         }
         self.selectedAccountByProvider = try container.decodeIfPresent([ProviderID: UUID].self, forKey: .selectedAccountByProvider) ?? [:]
+        self.remoteServerEnabled = try container.decodeIfPresent(Bool.self, forKey: .remoteServerEnabled) ?? false
+        let decodedPort = try container.decodeIfPresent(Int.self, forKey: .remoteServerPort) ?? 18421
+        self.remoteServerPort = Self.sanitizedPort(decodedPort)
+        self.webhookAlert = try container.decodeIfPresent(WebhookAlertConfig.self, forKey: .webhookAlert) ?? WebhookAlertConfig()
     }
 }
 

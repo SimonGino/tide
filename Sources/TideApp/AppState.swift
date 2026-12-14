@@ -1,4 +1,6 @@
 import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 import Observation
 import TideCore
@@ -39,6 +41,12 @@ struct SettingsPresentationRequest: Equatable {
     let focusVerificationCode: Bool
 }
 
+enum RemoteServerStatus: Equatable {
+    case stopped
+    case running(port: UInt16)
+    case failed(String)
+}
+
 @MainActor
 @Observable
 final class TideAppState {
@@ -50,11 +58,21 @@ final class TideAppState {
     var settingsPresentationRequest: SettingsPresentationRequest?
     var detectedSystemProxy: String?
     var detectedLocalProxy: String?
+    var detectedTailscaleHost: String?
+    var remoteServerStatus: RemoteServerStatus = .stopped
+    var remoteTokenPreview: String = ""
+    var pairingQRRevision: Int = 0
+    var webhookTestStatus: String?
 
     private let store: AccountStore
     private let keychain: KeychainAccessing
+    private let tokenStore: RemoteAccessTokenStore
     private let lowQuotaNotifier = LowQuotaNotifier()
     private var coordinator: QuotaRefreshCoordinator
+    private var historyStore: UsageHistoryStore?
+    private var remoteService: TideRemoteService?
+    private var apiRouter: LocalAPIRouter?
+    private var apiServer: LocalAPIServer?
     private var pollingTask: Task<Void, Never>?
     private var activeLoginSession: CLILoginSession?
     private var activeRefreshCount = 0
@@ -64,11 +82,13 @@ final class TideAppState {
     init(
         demoMode: Bool = false,
         store: AccountStore = AccountStore(),
-        keychain: KeychainAccessing = SecurityKeychainAccessor()
+        keychain: KeychainAccessing = SecurityKeychainAccessor(),
+        tokenStore: RemoteAccessTokenStore = RemoteAccessTokenStore()
     ) {
         self.demoMode = demoMode
         self.store = store
         self.keychain = keychain
+        self.tokenStore = tokenStore
         self.preferences = TidePreferences()
         self.snapshots = demoMode ? PreviewFixtures.multiAccountSnapshots() : []
         self.lastUpdated = demoMode ? Date() : nil
@@ -239,7 +259,10 @@ final class TideAppState {
             )
         )
         refreshDetectedLocalProxy()
+        refreshDetectedTailscaleHost()
         snapshots = await coordinator.currentSnapshots(for: loaded.accounts)
+        setupRemoteAnalyticsIfNeeded()
+        await syncRemoteServerState()
         await refreshNow(manual: true)
         restartPollingLoop()
     }
@@ -277,6 +300,15 @@ final class TideAppState {
         )
         snapshots = updated
         evaluateLowQuotaNotifications()
+        if let service = remoteService {
+            let webhookConfig = preferences.webhookAlert
+            Task {
+                await service.recordSnapshotsAndEvaluateAlerts(
+                    snapshots: updated,
+                    webhookConfig: webhookConfig
+                )
+            }
+        }
         if let latestFreshFetch = updated.compactMap({ snapshot -> Date? in
             if case .loaded(let payload) = snapshot.state {
                 return payload.fetchedAt
@@ -467,6 +499,270 @@ final class TideAppState {
         rebuildCoordinator()
         persistPreferences()
         startBrowserLogin(for: account)
+    }
+
+    // MARK: - Remote API Server & Webhook Alerts
+
+    func updateRemoteServerEnabled(_ enabled: Bool) {
+        preferences.remoteServerEnabled = enabled
+        persistPreferences()
+        Task { await syncRemoteServerState() }
+    }
+
+    func updateRemoteServerPort(_ port: Int) {
+        preferences.remoteServerPort = TidePreferences.sanitizedPort(port)
+        pairingQRRevision += 1
+        persistPreferences()
+        Task { await syncRemoteServerState() }
+    }
+
+    func refreshDetectedTailscaleHost() {
+        Task.detached(priority: .utility) {
+            let detected = Self.detectTailscaleHostSync()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if self.detectedTailscaleHost != detected {
+                    self.detectedTailscaleHost = detected
+                    self.pairingQRRevision += 1
+                }
+            }
+        }
+    }
+
+    func effectiveRemoteBaseURL(override: String? = nil) -> String? {
+        if let override {
+            let normalized = RemotePairingPayload.normalizeBaseURL(override)
+            if !normalized.isEmpty {
+                return normalized
+            }
+        }
+        guard let host = detectedTailscaleHost, !host.isEmpty else {
+            return nil
+        }
+        let httpsPort = tailscaleExternalHTTPSPort()
+        return "https://\(host):\(httpsPort)"
+    }
+
+    func copyPairingPayloadString(customBaseURL: String? = nil) -> Bool {
+        guard let baseURL = effectiveRemoteBaseURL(override: customBaseURL),
+              let token = try? tokenStore.loadOrCreateToken() else {
+            return false
+        }
+        remoteTokenPreview = RemoteAccessTokenStore.maskedPreview(token)
+        let payload = RemotePairingPayload(baseURL: baseURL, token: token)
+        guard payload.isValid else { return false }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(payload.encodedString(), forType: .string)
+        return true
+    }
+
+    func generatePairingQRCodeImage(customBaseURL: String? = nil) -> NSImage? {
+        guard let baseURL = effectiveRemoteBaseURL(override: customBaseURL),
+              let token = try? tokenStore.loadOrCreateToken() else {
+            return nil
+        }
+        if remoteTokenPreview.isEmpty {
+            remoteTokenPreview = RemoteAccessTokenStore.maskedPreview(token)
+        }
+        let payload = RemotePairingPayload(baseURL: baseURL, token: token)
+        guard payload.isValid else { return nil }
+        let encoded = payload.encodedString()
+        guard let data = encoded.data(using: .utf8) else { return nil }
+
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = data
+        filter.correctionLevel = "M"
+        guard let outputImage = filter.outputImage else { return nil }
+
+        let scale = 8.0
+        let transformed = outputImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let ciContext = CIContext()
+        guard let cgImage = ciContext.createCGImage(transformed, from: transformed.extent) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: transformed.extent.width, height: transformed.extent.height))
+    }
+
+    nonisolated private static func detectTailscaleHostSync() -> String? {
+        let candidates = [
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        ]
+        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return nil
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: bin)
+        process.arguments = ["status", "--self", "--json"]
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let selfObj = root["Self"] as? [String: Any] else {
+                return nil
+            }
+            if let dns = selfObj["DNSName"] as? String {
+                let cleaned = dns.trimmingCharacters(in: CharacterSet(charactersIn: ". \n\r\t"))
+                if !cleaned.isEmpty {
+                    return cleaned
+                }
+            }
+            if let ips = selfObj["TailscaleIPs"] as? [String], let first = ips.first, !first.isEmpty {
+                return first
+            }
+        } catch {
+            return nil
+        }
+        return nil
+    }
+
+    func copyRemoteAccessToken() -> Bool {
+        guard let token = try? tokenStore.loadOrCreateToken() else {
+            return false
+        }
+        remoteTokenPreview = RemoteAccessTokenStore.maskedPreview(token)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(token, forType: .string)
+        return true
+    }
+
+    func rotateRemoteAccessToken() {
+        guard let newToken = try? tokenStore.rotateToken() else { return }
+        remoteTokenPreview = RemoteAccessTokenStore.maskedPreview(newToken)
+        pairingQRRevision += 1
+        if let router = apiRouter {
+            Task { await router.updateBearerToken(newToken) }
+        }
+    }
+
+    /// Uses a distinct Tailscale external HTTPS port (`localPort + 1`) so `tailscaled`
+    /// and Tide's loopback `NWListener` never collide on the same port number.
+    func tailscaleExternalHTTPSPort() -> Int {
+        let local = preferences.remoteServerPort
+        return local < 65535 ? (local + 1) : (local - 1)
+    }
+
+    func tailscaleServeCommand() -> String {
+        let localPort = preferences.remoteServerPort
+        let httpsPort = tailscaleExternalHTTPSPort()
+        return "tailscale serve --bg --https=\(httpsPort) http://127.0.0.1:\(localPort)"
+    }
+
+    func updateWebhookAlert(_ config: WebhookAlertConfig) {
+        preferences.webhookAlert = config
+        webhookTestStatus = nil
+        persistPreferences()
+    }
+
+    func sendTestWebhookAlert() {
+        setupRemoteAnalyticsIfNeeded()
+        guard let service = remoteService else {
+            webhookTestStatus = "分析存储尚未初始化。"
+            return
+        }
+        let config = preferences.webhookAlert
+        webhookTestStatus = "发送中…"
+        Task {
+            do {
+                try await service.sendTestAlert(config: config)
+                await MainActor.run { [weak self] in
+                    self?.webhookTestStatus = "测试通知已发送。"
+                }
+            } catch WebhookDeliveryError.invalidURL {
+                await MainActor.run { [weak self] in
+                    self?.webhookTestStatus = "URL 格式无效，请填写完整 https:// 地址。"
+                }
+            } catch WebhookDeliveryError.httpStatus(let code) {
+                await MainActor.run { [weak self] in
+                    self?.webhookTestStatus = "推送失败（HTTP \(code)）。"
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.webhookTestStatus = "推送失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func setupRemoteAnalyticsIfNeeded() {
+        guard !demoMode else { return }
+        if historyStore == nil {
+            historyStore = try? UsageHistoryStore()
+        }
+        if remoteService == nil, let historyStore {
+            remoteService = TideRemoteService(
+                store: historyStore,
+                serverVersion: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.1",
+                fetchCurrentSnapshots: { [weak self] in
+                    await MainActor.run { self?.snapshots ?? [] }
+                },
+                performManualRefresh: { [weak self] in
+                    guard let self else { return [] }
+                    await self.refreshNow(manual: true)
+                    return await MainActor.run { self.snapshots }
+                }
+            )
+        }
+        if let existing = tokenStore.loadToken() {
+            remoteTokenPreview = RemoteAccessTokenStore.maskedPreview(existing)
+        }
+    }
+
+    private func syncRemoteServerState() async {
+        guard !demoMode else { return }
+        setupRemoteAnalyticsIfNeeded()
+
+        guard preferences.remoteServerEnabled else {
+            if let server = apiServer {
+                await server.stop()
+            }
+            remoteServerStatus = .stopped
+            return
+        }
+
+        guard let service = remoteService else {
+            remoteServerStatus = .failed("无法初始化本地分析数据库。")
+            return
+        }
+
+        do {
+            let token = try tokenStore.loadOrCreateToken()
+            remoteTokenPreview = RemoteAccessTokenStore.maskedPreview(token)
+
+            let router: LocalAPIRouter
+            if let existing = apiRouter {
+                await existing.updateBearerToken(token)
+                router = existing
+            } else {
+                router = LocalAPIRouter(provider: service, bearerToken: token)
+                apiRouter = router
+            }
+
+            let server: LocalAPIServer
+            if let existing = apiServer {
+                server = existing
+            } else {
+                server = LocalAPIServer(router: router)
+                apiServer = server
+            }
+
+            let desiredPort = UInt16(clamping: TidePreferences.sanitizedPort(preferences.remoteServerPort))
+            if await server.isRunning, await server.boundPort == desiredPort {
+                remoteServerStatus = .running(port: desiredPort)
+                return
+            }
+
+            let bound = try await server.start(port: desiredPort)
+            remoteServerStatus = .running(port: bound)
+        } catch {
+            remoteServerStatus = .failed(error.localizedDescription)
+        }
     }
 
     private func rebuildCoordinator() {

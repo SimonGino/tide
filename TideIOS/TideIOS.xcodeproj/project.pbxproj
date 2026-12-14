@@ -1,0 +1,496 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AA1000010000000000000001 /* TideAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000010000000000000001 /* TideAPIClient.swift */; };
+		AA1000020000000000000001 /* ProviderColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000001 /* ProviderColors.swift */; };
+		AA1000130000000000000001 /* SharedKeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000160000000000000001 /* SharedKeychainStore.swift */; };
+		AA1000030000000000000001 /* TideIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000030000000000000001 /* TideIOSApp.swift */; };
+		AA1000040000000000000001 /* TideIOSStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000040000000000000001 /* TideIOSStore.swift */; };
+		AA1000050000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000050000000000000001 /* ContentView.swift */; };
+		AA1000060000000000000001 /* OverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000060000000000000001 /* OverviewView.swift */; };
+		AA1000070000000000000001 /* AnalyticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000070000000000000001 /* AnalyticsView.swift */; };
+		AA1000080000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000080000000000000001 /* SettingsView.swift */; };
+		AA1000120000000000000001 /* QRScannerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000150000000000000001 /* QRScannerSheet.swift */; };
+		AA1000090000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA2000090000000000000001 /* Assets.xcassets */; };
+		AA1000100000000000000001 /* TideModels in Frameworks */ = {isa = PBXBuildFile; productRef = AA8000010000000000000001 /* TideModels */; };
+		AA1000110000000000000001 /* TideWidgetsExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AA2000210000000000000001 /* TideWidgetsExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+
+		AA1000210000000000000001 /* TideAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000010000000000000001 /* TideAPIClient.swift */; };
+		AA1000220000000000000001 /* ProviderColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000020000000000000001 /* ProviderColors.swift */; };
+		AA1000270000000000000001 /* SharedKeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000160000000000000001 /* SharedKeychainStore.swift */; };
+		AA1000230000000000000001 /* TideWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000110000000000000001 /* TideWidgetsBundle.swift */; };
+		AA1000240000000000000001 /* TideWidgetConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000120000000000000001 /* TideWidgetConfiguration.swift */; };
+		AA1000250000000000000001 /* TideQuotaWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000130000000000000001 /* TideQuotaWidgets.swift */; };
+		AA1000260000000000000001 /* TideModels in Frameworks */ = {isa = PBXBuildFile; productRef = AA8000020000000000000001 /* TideModels */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AA9000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA0000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA5000020000000000000001;
+			remoteInfo = TideWidgetsExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AA4000050000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA1000110000000000000001 /* TideWidgetsExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		AA2000010000000000000001 /* TideAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideAPIClient.swift; sourceTree = "<group>"; };
+		AA2000020000000000000001 /* ProviderColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderColors.swift; sourceTree = "<group>"; };
+		AA2000160000000000000001 /* SharedKeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedKeychainStore.swift; sourceTree = "<group>"; };
+		AA2000170000000000000001 /* TideIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TideIOS.entitlements; sourceTree = "<group>"; };
+		AA2000180000000000000001 /* TideWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TideWidgets.entitlements; sourceTree = "<group>"; };
+		AA2000030000000000000001 /* TideIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideIOSApp.swift; sourceTree = "<group>"; };
+		AA2000040000000000000001 /* TideIOSStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideIOSStore.swift; sourceTree = "<group>"; };
+		AA2000050000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		AA2000060000000000000001 /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewView.swift; sourceTree = "<group>"; };
+		AA2000070000000000000001 /* AnalyticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsView.swift; sourceTree = "<group>"; };
+		AA2000080000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		AA2000150000000000000001 /* QRScannerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerSheet.swift; sourceTree = "<group>"; };
+		AA2000090000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AA2000100000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AA2000110000000000000001 /* TideWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideWidgetsBundle.swift; sourceTree = "<group>"; };
+		AA2000120000000000000001 /* TideWidgetConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideWidgetConfiguration.swift; sourceTree = "<group>"; };
+		AA2000130000000000000001 /* TideQuotaWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideQuotaWidgets.swift; sourceTree = "<group>"; };
+		AA2000140000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AA2000200000000000000001 /* TideIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TideIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2000210000000000000001 /* TideWidgetsExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TideWidgetsExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AA4000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA1000100000000000000001 /* TideModels in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA4000120000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA1000260000000000000001 /* TideModels in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AA3000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				AA3000010000000000000001 /* Shared */,
+				AA3000020000000000000001 /* TideIOSApp */,
+				AA3000040000000000000001 /* TideWidgets */,
+				AA3000050000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AA3000010000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				AA2000010000000000000001 /* TideAPIClient.swift */,
+				AA2000020000000000000001 /* ProviderColors.swift */,
+				AA2000160000000000000001 /* SharedKeychainStore.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		AA3000020000000000000001 /* TideIOSApp */ = {
+			isa = PBXGroup;
+			children = (
+				AA2000030000000000000001 /* TideIOSApp.swift */,
+				AA2000040000000000000001 /* TideIOSStore.swift */,
+				AA2000050000000000000001 /* ContentView.swift */,
+				AA3000030000000000000001 /* Views */,
+				AA2000090000000000000001 /* Assets.xcassets */,
+				AA2000100000000000000001 /* Info.plist */,
+				AA2000170000000000000001 /* TideIOS.entitlements */,
+			);
+			path = TideIOSApp;
+			sourceTree = "<group>";
+		};
+		AA3000030000000000000001 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				AA2000060000000000000001 /* OverviewView.swift */,
+				AA2000070000000000000001 /* AnalyticsView.swift */,
+				AA2000080000000000000001 /* SettingsView.swift */,
+				AA2000150000000000000001 /* QRScannerSheet.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		AA3000040000000000000001 /* TideWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				AA2000110000000000000001 /* TideWidgetsBundle.swift */,
+				AA2000120000000000000001 /* TideWidgetConfiguration.swift */,
+				AA2000130000000000000001 /* TideQuotaWidgets.swift */,
+				AA2000140000000000000001 /* Info.plist */,
+				AA2000180000000000000001 /* TideWidgets.entitlements */,
+			);
+			path = TideWidgets;
+			sourceTree = "<group>";
+		};
+		AA3000050000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AA2000200000000000000001 /* TideIOS.app */,
+				AA2000210000000000000001 /* TideWidgetsExtension.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AA5000010000000000000001 /* TideIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA6000020000000000000001 /* Build configuration list for PBXNativeTarget "TideIOS" */;
+			buildPhases = (
+				AA4000010000000000000001 /* Sources */,
+				AA4000020000000000000001 /* Frameworks */,
+				AA4000030000000000000001 /* Resources */,
+				AA4000050000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA9000020000000000000001 /* PBXTargetDependency */,
+			);
+			name = TideIOS;
+			packageProductDependencies = (
+				AA8000010000000000000001 /* TideModels */,
+			);
+			productName = TideIOS;
+			productReference = AA2000200000000000000001 /* TideIOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AA5000020000000000000001 /* TideWidgetsExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA6000030000000000000001 /* Build configuration list for PBXNativeTarget "TideWidgetsExtension" */;
+			buildPhases = (
+				AA4000110000000000000001 /* Sources */,
+				AA4000120000000000000001 /* Frameworks */,
+				AA4000130000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TideWidgetsExtension;
+			packageProductDependencies = (
+				AA8000020000000000000001 /* TideModels */,
+			);
+			productName = TideWidgetsExtension;
+			productReference = AA2000210000000000000001 /* TideWidgetsExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AA0000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					AA5000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					AA5000020000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = AA6000010000000000000001 /* Build configuration list for PBXProject "TideIOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh-Hans;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = AA3000000000000000000001;
+			packageReferences = (
+				AA7000010000000000000001 /* XCLocalSwiftPackageReference ".." */,
+			);
+			productRefGroup = AA3000050000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AA5000010000000000000001 /* TideIOS */,
+				AA5000020000000000000001 /* TideWidgetsExtension */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AA4000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA1000090000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA4000130000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AA4000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA1000010000000000000001 /* TideAPIClient.swift in Sources */,
+				AA1000020000000000000001 /* ProviderColors.swift in Sources */,
+				AA1000130000000000000001 /* SharedKeychainStore.swift in Sources */,
+				AA1000030000000000000001 /* TideIOSApp.swift in Sources */,
+				AA1000040000000000000001 /* TideIOSStore.swift in Sources */,
+				AA1000050000000000000001 /* ContentView.swift in Sources */,
+				AA1000060000000000000001 /* OverviewView.swift in Sources */,
+				AA1000070000000000000001 /* AnalyticsView.swift in Sources */,
+				AA1000080000000000000001 /* SettingsView.swift in Sources */,
+				AA1000120000000000000001 /* QRScannerSheet.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA4000110000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA1000210000000000000001 /* TideAPIClient.swift in Sources */,
+				AA1000220000000000000001 /* ProviderColors.swift in Sources */,
+				AA1000270000000000000001 /* SharedKeychainStore.swift in Sources */,
+				AA1000230000000000000001 /* TideWidgetsBundle.swift in Sources */,
+				AA1000240000000000000001 /* TideWidgetConfiguration.swift in Sources */,
+				AA1000250000000000000001 /* TideQuotaWidgets.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AA9000020000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA5000020000000000000001 /* TideWidgetsExtension */;
+			targetProxy = AA9000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		AA6100010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		AA6100020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AA6100030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = TideIOSApp/TideIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FX4YAN87M4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TideIOSApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wqq.tide.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AA6100040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = TideIOSApp/TideIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FX4YAN87M4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TideIOSApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wqq.tide.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		AA6100050000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TideWidgets/TideWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FX4YAN87M4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TideWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wqq.tide.ios.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AA6100060000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = TideWidgets/TideWidgets.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FX4YAN87M4;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = TideWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wqq.tide.ios.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AA6000010000000000000001 /* Build configuration list for PBXProject "TideIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA6100010000000000000001 /* Debug */,
+				AA6100020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA6000020000000000000001 /* Build configuration list for PBXNativeTarget "TideIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA6100030000000000000001 /* Debug */,
+				AA6100040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA6000030000000000000001 /* Build configuration list for PBXNativeTarget "TideWidgetsExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA6100050000000000000001 /* Debug */,
+				AA6100060000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AA7000010000000000000001 /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AA8000010000000000000001 /* TideModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA7000010000000000000001 /* XCLocalSwiftPackageReference ".." */;
+			productName = TideModels;
+		};
+		AA8000020000000000000001 /* TideModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA7000010000000000000001 /* XCLocalSwiftPackageReference ".." */;
+			productName = TideModels;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = AA0000010000000000000001 /* Project object */;
+}

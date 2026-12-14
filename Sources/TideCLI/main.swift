@@ -18,6 +18,15 @@ struct TideCLIMain {
             return
         }
 
+        if args.first == "analytics" {
+            await runAnalytics(args: Array(args.dropFirst()))
+            return
+        }
+        if args.first == "serve" {
+            await runServe(args: Array(args.dropFirst()))
+            return
+        }
+
         let jsonMode = args.contains("--json")
         var filterProvider: ProviderID?
         if let idx = args.firstIndex(of: "--provider"), idx + 1 < args.count {
@@ -82,11 +91,193 @@ struct TideCLIMain {
         }
     }
 
+    private static func runAnalytics(args: [String]) async {
+        let jsonMode = args.contains("--json")
+
+        var range: AnalyticsRange = .day7
+        if let idx = args.firstIndex(of: "--range"), idx + 1 < args.count {
+            let raw = args[idx + 1].lowercased()
+            guard let parsed = AnalyticsRange(rawValue: raw) else {
+                fputs("Unknown range: \(raw). Expected one of: 1d, 7d, 30d.\n", stderr)
+                Foundation.exit(2)
+            }
+            range = parsed
+        }
+
+        var currency: CurrencyMode = .usd
+        if let idx = args.firstIndex(of: "--currency"), idx + 1 < args.count {
+            let raw = args[idx + 1].lowercased()
+            guard let parsed = CurrencyMode(rawValue: raw) else {
+                fputs("Unknown currency: \(raw). Expected one of: usd, cny.\n", stderr)
+                Foundation.exit(2)
+            }
+            currency = parsed
+        }
+
+        do {
+            let historyStore = try UsageHistoryStore()
+            let pricing = MagpiePricingCatalog.load()
+            let ingestor = MagpieUsageIngestor()
+            let ingestResult = try await ingestor.ingestIncremental(into: historyStore, pricing: pricing)
+            let engine = AnalyticsQueryEngine(store: historyStore)
+            let analytics = await engine.buildAnalytics(range: range, fxRateCNY: pricing.fxRateCNY)
+
+            if jsonMode {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                encoder.dateEncodingStrategy = .iso8601
+                let data = try encoder.encode(analytics)
+                if let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                return
+            }
+
+            let costText = QuotaFormatter.currencyString(
+                usd: analytics.totals.costUSD,
+                currency: currency,
+                fxRateCNY: analytics.fxRateCNY
+            )
+            print("Tide Analytics (\(range.displayName)) — ingested \(ingestResult.totalIngestedRecords) records (+\(ingestResult.linesProcessed) new)")
+            print("  Total: \(costText) | \(analytics.totals.calls) calls | eff \(QuotaFormatter.compactTokenString(analytics.totals.effectiveTokens)) | cache \(QuotaFormatter.compactTokenString(analytics.totals.cacheReadTokens))")
+
+            let cacheHit = analytics.health.cacheHitRate.map { QuotaFormatter.percentString($0 * 100) } ?? "--"
+            let reasonPct = analytics.health.reasoningRatio.map { QuotaFormatter.percentString($0 * 100) } ?? "--"
+            let errPct = QuotaFormatter.percentString(analytics.health.overallErrorRate * 100)
+            print("  Health: cache hit \(cacheHit) | reasoning \(reasonPct) | errors \(analytics.health.totalErrorCalls) (\(errPct))")
+
+            if !analytics.byAgent.isEmpty {
+                print("\nTop Agents:")
+                for item in analytics.byAgent.prefix(5) {
+                    let c = QuotaFormatter.currencyString(usd: item.totals.costUSD, currency: currency, fxRateCNY: analytics.fxRateCNY)
+                    print("  \(item.name.padding(toLength: 14, withPad: " ", startingAt: 0)) \(c.padding(toLength: 9, withPad: " ", startingAt: 0)) \(String(item.totals.calls).padding(toLength: 6, withPad: " ", startingAt: 0)) calls (\(QuotaFormatter.percentString(item.shareOfCost * 100)))")
+                }
+            }
+
+            if !analytics.byModel.isEmpty {
+                print("\nTop Models:")
+                for item in analytics.byModel.prefix(5) {
+                    let c = QuotaFormatter.currencyString(usd: item.totals.costUSD, currency: currency, fxRateCNY: analytics.fxRateCNY)
+                    print("  \(item.name.padding(toLength: 22, withPad: " ", startingAt: 0)) \(c.padding(toLength: 9, withPad: " ", startingAt: 0)) \(String(item.totals.calls).padding(toLength: 6, withPad: " ", startingAt: 0)) calls (\(QuotaFormatter.percentString(item.shareOfCost * 100)))")
+                }
+            }
+
+            if !analytics.topSessions.isEmpty {
+                print("\nTop Sessions:")
+                for session in analytics.topSessions.prefix(5) {
+                    let c = QuotaFormatter.currencyString(usd: session.totals.costUSD, currency: currency, fxRateCNY: analytics.fxRateCNY)
+                    let dur = QuotaFormatter.durationString(seconds: session.durationSeconds)
+                    let shortID = String(session.sessionID.prefix(8))
+                    print("  \(shortID) [\(session.agent)] \(session.primaryModel.padding(toLength: 18, withPad: " ", startingAt: 0)) \(c.padding(toLength: 8, withPad: " ", startingAt: 0)) \(session.totals.calls) calls · \(dur)")
+                }
+            }
+        } catch {
+            fputs("Analytics failed: \(error)\n", stderr)
+            Foundation.exit(1)
+        }
+    }
+
+    private static func runServe(args: [String]) async {
+        let store = AccountStore()
+        let prefs = await store.load()
+
+        var port: UInt16 = UInt16(clamping: prefs.remoteServerPort)
+        if let idx = args.firstIndex(of: "--port"), idx + 1 < args.count {
+            guard let parsed = UInt16(args[idx + 1]), parsed == 0 || parsed >= 1024 else {
+                fputs("Invalid port: \(args[idx + 1]). Expected 0 or 1024...65535.\n", stderr)
+                Foundation.exit(2)
+            }
+            port = parsed
+        }
+
+        var tokenEnvName = "TIDE_REMOTE_TOKEN"
+        if let idx = args.firstIndex(of: "--token-env"), idx + 1 < args.count {
+            tokenEnvName = args[idx + 1]
+        }
+
+        let skipInitialRefresh = args.contains("--no-initial-refresh")
+
+        do {
+            let tokenStore = RemoteAccessTokenStore()
+            let token: String
+            let tokenSourceLabel: String
+            if let envToken = ProcessInfo.processInfo.environment[tokenEnvName]?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !envToken.isEmpty {
+                token = envToken
+                tokenSourceLabel = "env $\(tokenEnvName)"
+            } else {
+                token = try tokenStore.loadOrCreateToken()
+                tokenSourceLabel = RemoteAccessTokenStore.defaultTokenPath()
+            }
+
+            let historyStore = try UsageHistoryStore()
+            let registry = ProviderRegistry.live(
+                allowClaudeKeychainRead: prefs.allowClaudeKeychainRead,
+                proxyMode: prefs.proxyMode,
+                proxyURL: prefs.proxyURL
+            )
+            let coordinator = QuotaRefreshCoordinator(registry: registry)
+            let accounts = prefs.accounts
+
+            let remoteService = TideRemoteService(
+                store: historyStore,
+                serverVersion: TideVersion.current,
+                fetchCurrentSnapshots: {
+                    await coordinator.currentSnapshots(for: accounts)
+                },
+                performManualRefresh: {
+                    await coordinator.refresh(accounts: accounts, manual: true)
+                }
+            )
+
+            let router = LocalAPIRouter(
+                provider: remoteService,
+                bearerToken: token
+            )
+            let server = LocalAPIServer(router: router)
+            let boundPort = try await server.start(port: port)
+
+            print("tide-cli serve listening on http://127.0.0.1:\(boundPort)")
+            print("Auth: Bearer token loaded from \(tokenSourceLabel) (\(RemoteAccessTokenStore.maskedPreview(token)))")
+            let httpsPort = boundPort < 65535 ? boundPort + 1 : boundPort - 1
+            print("Tailscale expose: tailscale serve --bg --https=\(httpsPort) http://127.0.0.1:\(boundPort)")
+            fflush(stdout)
+
+            if !skipInitialRefresh {
+                let initialSnapshots = await coordinator.refresh(accounts: accounts, manual: true)
+                await remoteService.recordSnapshotsAndEvaluateAlerts(
+                    snapshots: initialSnapshots,
+                    webhookConfig: prefs.webhookAlert
+                )
+            }
+
+            let interval = max(60, prefs.refreshIntervalSeconds)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                let latestPrefs = await store.load()
+                if latestPrefs.autoRefreshEnabled {
+                    let updated = await coordinator.refresh(accounts: latestPrefs.accounts, manual: false)
+                    await remoteService.recordSnapshotsAndEvaluateAlerts(
+                        snapshots: updated,
+                        webhookConfig: latestPrefs.webhookAlert
+                    )
+                }
+            }
+            await server.stop()
+        } catch {
+            fputs("Failed to start server: \(error)\n", stderr)
+            Foundation.exit(1)
+        }
+    }
+
     private static func printUsage() {
         print("""
         tide-cli \(TideVersion.current)
         Usage:
           tide-cli [--all] [--provider <claude|antigravity|codex>] [--json]
+          tide-cli analytics [--range <1d|7d|30d>] [--currency <usd|cny>] [--json]
+          tide-cli serve [--port <1024-65535>] [--token-env <VAR>] [--no-initial-refresh]
           tide-cli --version
           tide-cli --help
         """)

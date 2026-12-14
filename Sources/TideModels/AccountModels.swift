@@ -68,6 +68,29 @@ public struct AccountIdentity: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public enum QuotaDisplayMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Display remaining quota percentage (default).
+    case remaining
+    /// Display used quota percentage (`100 - remaining`).
+    case used
+
+    public var id: Self { self }
+
+    public func displayedPercent(fromRemaining remainingPercent: Double) -> Double {
+        let clamped = min(max(remainingPercent, 0), 100)
+        switch self {
+        case .remaining:
+            return clamped
+        case .used:
+            return max(0, 100 - clamped)
+        }
+    }
+
+    public func barFraction(fromRemaining remainingPercent: Double) -> Double {
+        min(max(displayedPercent(fromRemaining: remainingPercent) / 100.0, 0.0), 1.0)
+    }
+}
+
 public enum QuotaSeverity: String, Codable, Equatable, Sendable {
     case normal
     case warning
@@ -208,44 +231,6 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-public enum ProfileLoginCommand {
-    public static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    public static func command(
-        for account: AccountIdentity,
-        agyPath: String = "agy",
-        proxyMode: ProxyMode = .custom,
-        proxyURL: String? = nil,
-        systemProxyResolver: () -> String? = ProxyConfiguration.systemProxyURL
-    ) -> String? {
-        guard case .isolatedProfile(let path) = account.source else { return nil }
-        let expanded = NSString(string: path).expandingTildeInPath
-        let quotedPath = shellQuote(expanded)
-        let proxyPrefix: String
-        if let normalized = ProxyConfiguration.effectiveProxyURL(
-            mode: proxyMode,
-            customProxyURL: proxyURL,
-            systemProxyResolver: systemProxyResolver
-        ) {
-            let q = shellQuote(normalized)
-            proxyPrefix = "HTTPS_PROXY=\(q) HTTP_PROXY=\(q) "
-        } else {
-            proxyPrefix = ""
-        }
-        switch account.provider {
-        case .antigravity:
-            let quotedBin = shellQuote(agyPath)
-            return "\(proxyPrefix)HOME=\(quotedPath) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
-        case .claude:
-            return "\(proxyPrefix)CLAUDE_CONFIG_DIR=\(quotedPath) claude"
-        case .codex:
-            return "\(proxyPrefix)CODEX_HOME=\(quotedPath) codex login"
-        }
-    }
-}
-
 public struct ProviderGroup: Identifiable, Equatable, Sendable {
     public var id: ProviderID { provider }
     public let provider: ProviderID
@@ -282,9 +267,4 @@ public struct ProviderFailure: Error, Equatable, Sendable {
         self.message = message
         self.retryAt = retryAt
     }
-}
-
-public protocol QuotaProviderAdapter: Sendable {
-    var providerID: ProviderID { get }
-    func fetch(account: AccountIdentity) async -> AccountSnapshot
 }

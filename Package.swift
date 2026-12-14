@@ -5,17 +5,27 @@ let package = Package(
     name: "Tide",
     defaultLocalization: "zh-Hans",
     platforms: [
-        .macOS(.v15)
+        .macOS(.v15),
+        .iOS(.v17)
     ],
     products: [
+        .library(name: "TideModels", targets: ["TideModels"]),
         .library(name: "TideCore", targets: ["TideCore"]),
         .executable(name: "tide-cli", targets: ["TideCLI"]),
         .executable(name: "Tide", targets: ["TideApp"])
     ],
     targets: [
         .target(
+            name: "TideModels",
+            path: "Sources/TideModels"
+        ),
+        .target(
             name: "TideCore",
-            path: "Sources/TideCore"
+            dependencies: ["TideModels"],
+            path: "Sources/TideCore",
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
+            ]
         ),
         .executableTarget(
             name: "TideCLI",

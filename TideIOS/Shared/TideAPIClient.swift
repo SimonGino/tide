@@ -1,0 +1,142 @@
+import Foundation
+import TideModels
+
+public enum TideAPIError: LocalizedError, Equatable, Sendable {
+    case missingConfiguration
+    case invalidURL
+    case unauthorized
+    case rateLimited(retryAfterSeconds: Int?)
+    case offline(String)
+    case serverError(statusCode: Int, message: String)
+    case decodingFailed
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingConfiguration:
+            return "请先在「设置」中配置 Mac 的 Tailscale 地址与配对 Token。"
+        case .invalidURL:
+            return "服务器地址格式无效。"
+        case .unauthorized:
+            return "配对 Token 无效或已被重置，请重新复制。"
+        case .rateLimited(let seconds):
+            if let seconds {
+                return "刷新过于频繁，请 \(seconds) 秒后重试。"
+            }
+            return "刷新过于频繁，请稍后重试。"
+        case .offline:
+            return "无法连接到 Mac（可能已休眠或 Tailscale 未开启）。"
+        case .serverError(let code, let message):
+            return message.isEmpty ? "服务异常（HTTP \(code)）。" : "\(message)（HTTP \(code)）"
+        case .decodingFailed:
+            return "响应数据解析失败，请确认 Mac 端 Tide 版本一致。"
+        }
+    }
+
+    public var isConnectionFailure: Bool {
+        if case .offline = self { return true }
+        return false
+    }
+}
+
+public typealias TidePairingConfig = RemotePairingPayload
+
+public struct TideAPIClient: Sendable {
+    private let config: TidePairingConfig
+    private let session: URLSession
+    private let timeout: TimeInterval
+
+    public init(
+        config: TidePairingConfig,
+        session: URLSession = .shared,
+        timeout: TimeInterval = 12.0
+    ) {
+        self.config = config
+        self.session = session
+        self.timeout = timeout
+    }
+
+    public func fetchHealth() async throws -> RemoteHealthResponse {
+        try await request(path: "/api/v1/health", method: "GET")
+    }
+
+    public func fetchOverview() async throws -> RemoteOverviewResponse {
+        try await request(path: "/api/v1/overview", method: "GET")
+    }
+
+    public func fetchAnalytics(range: AnalyticsRange, sessionLimit: Int = 10) async throws -> RemoteAnalyticsResponse {
+        try await request(
+            path: "/api/v1/analytics",
+            method: "GET",
+            queryItems: [
+                URLQueryItem(name: "range", value: range.rawValue),
+                URLQueryItem(name: "sessionLimit", value: "\(sessionLimit)")
+            ]
+        )
+    }
+
+    public func triggerRefresh() async throws -> RemoteOverviewResponse {
+        try await request(path: "/api/v1/refresh", method: "POST")
+    }
+
+    private func request<T: Decodable>(
+        path: String,
+        method: String,
+        queryItems: [URLQueryItem] = []
+    ) async throws -> T {
+        guard config.isValid else {
+            throw TideAPIError.missingConfiguration
+        }
+        guard var components = URLComponents(string: config.baseURL + path) else {
+            throw TideAPIError.invalidURL
+        }
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+        guard let url = components.url else {
+            throw TideAPIError.invalidURL
+        }
+
+        var urlRequest = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        urlRequest.httpMethod = method
+        urlRequest.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: urlRequest)
+        } catch {
+            throw TideAPIError.offline(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw TideAPIError.offline("Non-HTTP response")
+        }
+
+        switch http.statusCode {
+        case 200..<300:
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            do {
+                return try decoder.decode(T.self, from: data)
+            } catch {
+                throw TideAPIError.decodingFailed
+            }
+        case 401:
+            throw TideAPIError.unauthorized
+        case 429:
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            throw TideAPIError.rateLimited(retryAfterSeconds: retryAfter)
+        default:
+            let message = parseErrorMessage(from: data) ?? ""
+            throw TideAPIError.serverError(statusCode: http.statusCode, message: message)
+        }
+    }
+
+    private func parseErrorMessage(from data: Data) -> String? {
+        struct APIErrorPayload: Decodable {
+            let message: String?
+        }
+        return try? JSONDecoder().decode(APIErrorPayload.self, from: data).message
+    }
+}

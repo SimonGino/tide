@@ -20,6 +20,14 @@ struct SettingsView: View {
     @State private var verificationCode: String = ""
     @State private var proxyDraft: String = ""
     @State private var proxySavedFeedback = false
+    @State private var portDraft: String = "18421"
+    @State private var copiedRemoteToken = false
+    @State private var copiedPairingCode = false
+    @State private var copiedTailscaleCmd = false
+    @State private var showPairingQR = true
+    @State private var customRemoteURLDraft: String = ""
+    @State private var webhookURLDraft: String = ""
+    @State private var webhookBudgetDraft: String = ""
     @FocusState private var isVerificationCodeFocused: Bool
 
     @Environment(\.colorScheme) private var colorScheme
@@ -58,11 +66,25 @@ struct SettingsView: View {
         .background(pageBackgroundColor)
         .onAppear {
             proxyDraft = appState.preferences.proxyURL
+            portDraft = "\(appState.preferences.remoteServerPort)"
+            webhookURLDraft = appState.preferences.webhookAlert.endpointURL
+            if let budget = appState.preferences.webhookAlert.dailyBudgetUSD, budget > 0 {
+                webhookBudgetDraft = String(format: "%.0f", budget)
+            } else {
+                webhookBudgetDraft = ""
+            }
             appState.refreshDetectedLocalProxy()
+            appState.refreshDetectedTailscaleHost()
         }
         .onChange(of: appState.preferences.proxyURL) { _, newValue in
             if proxyDraft != newValue {
                 proxyDraft = newValue
+            }
+        }
+        .onChange(of: appState.preferences.remoteServerPort) { _, newValue in
+            let text = "\(newValue)"
+            if portDraft != text {
+                portDraft = text
             }
         }
         .onChange(of: appState.settingsPresentationRequest, initial: true) { _, request in
@@ -1077,10 +1099,335 @@ struct SettingsView: View {
                         }
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("手机远程访问（Tailscale）")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+
+                    settingsCard {
+                        settingsRow(
+                            title: "本机只读 API 服务",
+                            subtitle: remoteServerSubtitle
+                        ) {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.remoteServerEnabled },
+                                    set: { appState.updateRemoteServerEnabled($0) }
+                                ),
+                                options: [
+                                    (false, "关闭"),
+                                    (true, "开启")
+                                ]
+                            )
+                        }
+
+                        rowDivider
+
+                        settingsRow(
+                            title: "监听端口（仅 127.0.0.1）",
+                            subtitle: "搭配 Tailscale Serve 暴露为内网 HTTPS，不暴露公网端口。"
+                        ) {
+                            HStack(spacing: 6) {
+                                TextField("18421", text: $portDraft)
+                                    .labelsHidden()
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .frame(width: 78)
+                                    .onSubmit { applyPortDraft() }
+
+                                Button("应用") {
+                                    applyPortDraft()
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+
+                        rowDivider
+
+                        settingsRow(
+                            title: "配对 Token",
+                            subtitle: appState.remoteTokenPreview.isEmpty
+                                ? "开启服务或点击复制后自动生成 256-bit 随机令牌。"
+                                : "当前令牌：\(appState.remoteTokenPreview)"
+                        ) {
+                            HStack(spacing: 6) {
+                                Button(copiedRemoteToken ? "已复制" : "复制 Token") {
+                                    if appState.copyRemoteAccessToken() {
+                                        copiedRemoteToken = true
+                                        Task { @MainActor in
+                                            try? await Task.sleep(for: .seconds(1.8))
+                                            copiedRemoteToken = false
+                                        }
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+
+                                Button("重置") {
+                                    appState.rotateRemoteAccessToken()
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+
+                        rowDivider
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .center, spacing: 10) {
+                                Text("iPhone 扫码配对")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Spacer()
+                                Button(copiedPairingCode ? "已复制配对码" : "复制配对码") {
+                                    if appState.copyPairingPayloadString(customBaseURL: customRemoteURLDraft) {
+                                        copiedPairingCode = true
+                                        Task { @MainActor in
+                                            try? await Task.sleep(for: .seconds(1.8))
+                                            copiedPairingCode = false
+                                        }
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(appState.effectiveRemoteBaseURL(override: customRemoteURLDraft) == nil)
+
+                                Button(showPairingQR ? "隐藏二维码" : "显示二维码") {
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        showPairingQR.toggle()
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+
+                            if showPairingQR {
+                                HStack(alignment: .center, spacing: 16) {
+                                    let _ = appState.pairingQRRevision
+                                    if let qrImage = appState.generatePairingQRCodeImage(customBaseURL: customRemoteURLDraft) {
+                                        Image(nsImage: qrImage)
+                                            .interpolation(.none)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 140, height: 140)
+                                            .padding(10)
+                                            .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .strokeBorder(Color.black.opacity(0.08), lineWidth: 1)
+                                            )
+                                    } else {
+                                        VStack(spacing: 6) {
+                                            Image(systemName: "qrcode")
+                                                .font(.system(size: 28))
+                                                .foregroundStyle(.secondary)
+                                            Text("未检测到 Tailscale")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .frame(width: 160, height: 160)
+                                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("打开 iPhone 端 Tide → 设置 →「扫码配对」，扫左侧二维码即可一键填入地址与 Token。")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+
+                                        if let effectiveURL = appState.effectiveRemoteBaseURL(override: customRemoteURLDraft) {
+                                            Text("当前配对地址：\(effectiveURL)")
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(.primary)
+                                                .textSelection(.enabled)
+                                        }
+
+                                        TextField(
+                                            "",
+                                            text: $customRemoteURLDraft,
+                                            prompt: Text("可选：自定义 Tailscale HTTPS 地址")
+                                        )
+                                        .labelsHidden()
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+
+                        rowDivider
+
+                        HStack(alignment: .center, spacing: 10) {
+                            Text(appState.tailscaleServeCommand())
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            Button(copiedTailscaleCmd ? "已复制命令" : "复制 Tailscale 命令") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(appState.tailscaleServeCommand(), forType: .string)
+                                copiedTailscaleCmd = true
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .seconds(1.8))
+                                    copiedTailscaleCmd = false
+                                }
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("手机推送告警（Bark / Webhook）")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+
+                    settingsCard {
+                        settingsRow(
+                            title: "启用远程告警推送",
+                            subtitle: "覆盖低余量、预计提前触顶、日预算超限与渠道高错误率。"
+                        ) {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.webhookAlert.isEnabled },
+                                    set: { enabled in
+                                        var updated = appState.preferences.webhookAlert
+                                        updated.isEnabled = enabled
+                                        appState.updateWebhookAlert(updated)
+                                    }
+                                ),
+                                options: [
+                                    (false, "关闭"),
+                                    (true, "开启")
+                                ]
+                            )
+                        }
+
+                        rowDivider
+
+                        settingsRow(title: "推送通道") {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.webhookAlert.provider },
+                                    set: { provider in
+                                        var updated = appState.preferences.webhookAlert
+                                        updated.provider = provider
+                                        appState.updateWebhookAlert(updated)
+                                    }
+                                ),
+                                options: [
+                                    (.bark, "Bark"),
+                                    (.ntfy, "ntfy"),
+                                    (.genericJSON, "JSON")
+                                ]
+                            )
+                        }
+
+                        rowDivider
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                TextField(
+                                    "",
+                                    text: $webhookURLDraft,
+                                    prompt: Text("例如 https://api.day.app/<你的BarkKey>")
+                                )
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .onSubmit { applyWebhookDraft() }
+
+                                Button("保存") {
+                                    applyWebhookDraft()
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("测试") {
+                                    applyWebhookDraft()
+                                    appState.sendTestWebhookAlert()
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+
+                            HStack(spacing: 8) {
+                                Text("单日预算告警（USD，留空关闭）")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                TextField("例如 100", text: $webhookBudgetDraft)
+                                    .labelsHidden()
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .frame(width: 90)
+                                    .onSubmit { applyWebhookDraft() }
+                            }
+
+                            if let status = appState.webhookTestStatus {
+                                Text(status)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                    }
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 18)
         }
+    }
+
+    private var remoteServerSubtitle: String {
+        switch appState.remoteServerStatus {
+        case .stopped:
+            return "未启动。开启后手机端可通过 Tailscale 安全查询余量与 Magpie 消耗分析。"
+        case .running(let port):
+            return "运行中：http://127.0.0.1:\(port)（只读脱敏接口，不暴露任何上游凭证）。"
+        case .failed(let message):
+            return "启动失败：\(message)"
+        }
+    }
+
+    private func applyPortDraft() {
+        let trimmed = portDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = Int(trimmed) {
+            appState.updateRemoteServerPort(parsed)
+        } else {
+            portDraft = "\(appState.preferences.remoteServerPort)"
+        }
+    }
+
+    private func applyWebhookDraft() {
+        var updated = appState.preferences.webhookAlert
+        updated.endpointURL = webhookURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let budgetTrimmed = webhookBudgetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value = Double(budgetTrimmed), value > 0 {
+            updated.dailyBudgetUSD = value
+        } else {
+            updated.dailyBudgetUSD = nil
+        }
+        updated.lowQuotaThresholdPercent = appState.preferences.lowThresholdPercent
+        appState.updateWebhookAlert(updated)
     }
 
     // MARK: - About Tab
