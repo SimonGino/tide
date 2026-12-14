@@ -1,0 +1,217 @@
+import Foundation
+import Testing
+@testable import TideCore
+
+private struct MockClock: ClockProviding {
+    let fixed: Date
+    func now() -> Date { fixed }
+}
+
+private struct MockEnv: EnvironmentReading {
+    var vars: [String: String] = [:]
+    var home: String = "/Users/test"
+    func value(for key: String) -> String? { vars[key] }
+    func homeDirectoryPath() -> String { home }
+}
+
+private final class MockFileAccess: FileAccessing, @unchecked Sendable {
+    var files: [String: Data] = [:]
+    var executables: Set<String> = []
+    private(set) var writeCount = 0
+
+    func expandPath(_ path: String) -> String {
+        path.replacingOccurrences(of: "~", with: "/Users/test")
+    }
+    func fileExists(atPath path: String) -> Bool {
+        files[expandPath(path)] != nil
+    }
+    func isExecutableFile(atPath path: String) -> Bool {
+        executables.contains(expandPath(path))
+    }
+    func readData(atPath path: String) throws -> Data {
+        guard let data = files[expandPath(path)] else {
+            throw ProviderFailure(.unconfigured, "Missing mock file")
+        }
+        return data
+    }
+    func writeDataAtomically(_ data: Data, toPath path: String) throws {
+        writeCount += 1
+        files[expandPath(path)] = data
+    }
+}
+
+private final class MockProcessRunner: ProcessRunning, @unchecked Sendable {
+    var lastEnvOverrides: [String: String] = [:]
+    var resultToReturn = ProcessResult(exitCode: 0, stdout: "", stderr: "")
+
+    func run(
+        executablePath: String,
+        arguments: [String],
+        environmentOverrides: [String: String],
+        timeout: TimeInterval
+    ) async throws -> ProcessResult {
+        lastEnvOverrides = environmentOverrides
+        return resultToReturn
+    }
+}
+
+private struct MockHTTPClient: HTTPClient {
+    let handler: @Sendable (HTTPRequest) throws -> HTTPResponse
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        try handler(request)
+    }
+}
+
+private struct MockKeychain: KeychainAccessing {
+    var secrets: [String: String] = [:]
+    func readGenericPassword(service: String, account: String?, policy: KeychainReadPolicy) throws -> String? {
+        secrets["\(service)::\(account ?? "")"]
+    }
+    func writeAppOwnedSecret(service: String, account: String, value: String) throws {}
+    func deleteAppOwnedSecret(service: String, account: String) throws {}
+}
+
+@Suite("Antigravity & Codex Provider Tests")
+struct AntigravityCodexTests {
+    @Test("AntigravityMapper parses real agy usage --json buckets in 5h -> 7d order")
+    func antigravityMapping() throws {
+        let sample = """
+        {
+          "command": {
+            "name": "usage",
+            "data": {
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "buckets": [
+                    {
+                      "id": "gemini-weekly",
+                      "name": "Weekly Limit Remaining",
+                      "window": "weekly",
+                      "remaining_fraction": 0.94,
+                      "reset_time": "2026-12-20T00:31:00Z"
+                    },
+                    {
+                      "id": "gemini-5h",
+                      "name": "Five Hour Limit Remaining",
+                      "window": "5h",
+                      "remaining_fraction": 0.89,
+                      "reset_time": "2026-12-14T07:06:45Z"
+                    }
+                  ]
+                },
+                {
+                  "name": "Claude and GPT models",
+                  "buckets": [
+                    {
+                      "id": "3p-5h",
+                      "name": "Five Hour Limit Remaining",
+                      "window": "5h",
+                      "remaining_fraction": 1
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+        let now = Date(timeIntervalSince1970: 1_797_220_000)
+        let payload = try AntigravityMapper.map(stdout: sample, now: now)
+        #expect(payload.windows.map(\.label) == ["Gemini · 5h", "Gemini · 7d", "Claude · 5h"])
+        #expect(Int(payload.windows[0].remainingPercent.rounded()) == 89)
+        #expect(Int(payload.windows[1].remainingPercent.rounded()) == 94)
+        #expect(payload.windows[2].resetsAt == nil)
+    }
+
+    @Test("AntigravityProvider passes isolated profile directory to agy subprocess")
+    func antigravityIsolatedProfile() async {
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+        let runner = MockProcessRunner()
+        runner.resultToReturn = ProcessResult(
+            exitCode: 0,
+            stdout: #"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g5","window":"5h","remaining_fraction":0.5}]}]}}}"#,
+            stderr: ""
+        )
+        let provider = AntigravityProvider(
+            processRunner: runner,
+            fileAccess: files,
+            environment: MockEnv(),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000))
+        )
+        let account = AccountIdentity(
+            provider: .antigravity,
+            alias: "副号",
+            source: .isolatedProfile(path: "~/.config/tide-agy-alt")
+        )
+        let snapshot = await provider.fetch(account: account)
+        #expect(runner.lastEnvOverrides["ANTIGRAVITY_CONFIG_DIR"] == "/Users/test/.config/tide-agy-alt")
+        #expect(snapshot.windows.count == 1)
+        #expect(snapshot.tightestPercent == 50.0)
+    }
+
+    @Test("CodexUsageMapper parses 5h/7d/30d windows and never mutates auth.json")
+    func codexReadOnlyAndMapping() async throws {
+        let now = Date(timeIntervalSince1970: 1_797_220_000)
+        let files = MockFileAccess()
+        files.files["/Users/test/.codex/auth.json"] = Data(#"{"tokens":{"access_token":"tok_abc","account_id":"acct_123"}}"#.utf8)
+
+        let body = Data("""
+        {
+          "plan_type": "plus",
+          "rate_limit": {
+            "primary_window": { "used_percent": 7, "limit_window_seconds": 18000, "reset_after_seconds": 7860 },
+            "secondary_window": { "used_percent": 17, "limit_window_seconds": 604800, "reset_after_seconds": 565200 }
+          }
+        }
+        """.utf8)
+
+        let http = MockHTTPClient { req in
+            #expect(req.headers["Authorization"] == "Bearer tok_abc")
+            #expect(req.headers["ChatGPT-Account-Id"] == "acct_123")
+            return HTTPResponse(statusCode: 200, body: body)
+        }
+        let provider = CodexProvider(
+            http: http,
+            fileAccess: files,
+            keychain: MockKeychain(),
+            environment: MockEnv(),
+            clock: MockClock(fixed: now)
+        )
+        let account = AccountIdentity(provider: .codex, alias: "主力", source: .systemDefault, isDefaultActive: true)
+        let snap = await provider.fetch(account: account)
+
+        #expect(files.writeCount == 0)
+        #expect(snap.planBadge == "Plus")
+        #expect(snap.windows.map(\.label) == ["5h", "7d"])
+        #expect(snap.windows[0].remainingPercent == 93)
+        #expect(snap.windows[1].remainingPercent == 83)
+    }
+
+    @Test("CodexUsageMapper maps HTTP 429 Retry-After to rateLimited state")
+    func codexRateLimited() async {
+        let now = Date(timeIntervalSince1970: 1_797_220_000)
+        let keychain = MockKeychain(secrets: [
+            "\(CodexProvider.appKeychainService)::work": #"{"accessToken":"tok_work","accountID":"acct_work"}"#
+        ])
+        let http = MockHTTPClient { _ in
+            HTTPResponse(statusCode: 429, headers: ["Retry-After": "120"])
+        }
+        let provider = CodexProvider(
+            http: http,
+            fileAccess: MockFileAccess(),
+            keychain: keychain,
+            environment: MockEnv(),
+            clock: MockClock(fixed: now)
+        )
+        let account = AccountIdentity(provider: .codex, alias: "公司", source: .appKeychain(slotID: "work"))
+        let snap = await provider.fetch(account: account)
+
+        if case .rateLimited(let retryAt, _) = snap.state {
+            #expect(retryAt == now.addingTimeInterval(120))
+        } else {
+            Issue.record("Expected rateLimited state, got \(snap.state)")
+        }
+    }
+}
