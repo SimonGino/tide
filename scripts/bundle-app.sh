@@ -16,6 +16,9 @@ cp "$BIN_DIR/Tide" "$APP_DIR/Contents/MacOS/Tide"
 if [ -d "$BIN_DIR/Tide_TideApp.bundle" ]; then
   cp -R "$BIN_DIR/Tide_TideApp.bundle" "$APP_DIR/Contents/Resources/"
 fi
+if [ -f "$ROOT_DIR/assets/AppIcon.icns" ]; then
+  cp "$ROOT_DIR/assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -26,6 +29,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <string>zh_CN</string>
   <key>CFBundleExecutable</key>
   <string>Tide</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.wqq.tide</string>
   <key>CFBundleInfoDictionaryVersion</key>
