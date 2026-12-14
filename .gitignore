@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+.swiftpm/
+build/
+dist/
+*.xcuserdata
+*.xcworkspace
+DerivedData/
+.env
+*.local.json
