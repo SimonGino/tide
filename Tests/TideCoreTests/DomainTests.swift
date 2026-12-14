@@ -13,6 +13,10 @@ struct DomainTests {
         #expect(QuotaFormatter.resetCountdown(from: now, to: now.addingTimeInterval(68 * 60)) == "1h 8m")
         #expect(QuotaFormatter.resetCountdown(from: now, to: now.addingTimeInterval(2 * 86_400 + 14 * 3_600)) == "2d 14h")
         #expect(QuotaFormatter.resetCountdown(from: now, to: now.addingTimeInterval(3 * 86_400)) == "3d")
+        #expect(QuotaFormatter.cacheAgeString(from: now.addingTimeInterval(-30), now: now) == "刚刚缓存")
+        #expect(QuotaFormatter.cacheAgeString(from: now.addingTimeInterval(-12 * 60), now: now) == "12 分钟前缓存")
+        #expect(QuotaFormatter.cacheAgeString(from: now.addingTimeInterval(-2 * 3_600), now: now) == "2 小时前缓存")
+        #expect(QuotaFormatter.cacheAgeString(from: now.addingTimeInterval(-3 * 86_400), now: now) == "3 天前缓存")
     }
 
     @Test("QuotaWindow severity and clamped bar fraction")
@@ -85,6 +89,11 @@ struct DomainTests {
         let initial = await store.load()
         #expect(initial.accounts.count == 3)
         #expect(initial.allowClaudeKeychainRead == false)
+        #expect(initial.multiAccountLayout == .stacked)
+        #expect(initial.menuBarQuotaDisplay == .off)
+        #expect(initial.quotaDisplayMode == .remaining)
+        #expect(initial.autoRefreshEnabled == true)
+        #expect(initial.lowQuotaNotificationsEnabled == false)
 
         var updated = initial
         let extra = AccountIdentity(
@@ -95,10 +104,20 @@ struct DomainTests {
         )
         updated.accounts.append(extra)
         updated.selectedAccountByProvider[.codex] = extra.id
+        updated.multiAccountLayout = .pills
+        updated.menuBarQuotaDisplay = .account(extra.id)
+        updated.quotaDisplayMode = .used
+        updated.autoRefreshEnabled = false
+        updated.lowQuotaNotificationsEnabled = true
         try await store.save(updated)
 
         let reloaded = await store.load()
         #expect(reloaded == updated)
+        #expect(reloaded.multiAccountLayout == .pills)
+        #expect(reloaded.menuBarQuotaDisplay == .account(extra.id))
+        #expect(reloaded.quotaDisplayMode == .used)
+        #expect(reloaded.autoRefreshEnabled == false)
+        #expect(reloaded.lowQuotaNotificationsEnabled == true)
     }
 
     @Test("shouldHideInPopover hides only unconfigured default accounts when enabled")
@@ -144,8 +163,97 @@ struct DomainTests {
         """.utf8)
         let prefs = try JSONDecoder().decode(TidePreferences.self, from: legacyJSON)
         #expect(prefs.hideUnconfiguredAccounts == true)
+        #expect(prefs.multiAccountLayout == .stacked)
+        #expect(prefs.menuBarQuotaDisplay == .off)
+        #expect(prefs.quotaDisplayMode == .remaining)
+        #expect(prefs.autoRefreshEnabled == true)
+        #expect(prefs.lowQuotaNotificationsEnabled == false)
         #expect(prefs.allowClaudeKeychainRead == true)
         #expect(prefs.lowThresholdPercent == 20)
+        #expect(prefs.proxyMode == .system)
+
+        let legacyCustomProxyJSON = Data("""
+        {
+          "accounts": [],
+          "proxyURL": "http://127.0.0.1:7890"
+        }
+        """.utf8)
+        let customPrefs = try JSONDecoder().decode(TidePreferences.self, from: legacyCustomProxyJSON)
+        #expect(customPrefs.proxyMode == .custom)
+        #expect(customPrefs.proxyURL == "http://127.0.0.1:7890")
+    }
+
+    @Test("QuotaDisplayMode and MenuBarQuotaResolver compute remaining/used percentages and low state")
+    func menuBarQuotaResolution() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let idA = UUID()
+        let idB = UUID()
+        let snapA = AccountSnapshot(
+            accountID: idA,
+            provider: .claude,
+            alias: "主力",
+            source: .systemDefault,
+            state: .loaded(QuotaPayload(
+                planBadge: "Max",
+                windows: [QuotaWindow(id: "5h", label: "5h", remainingPercent: 9)],
+                fetchedAt: now
+            ))
+        )
+        let snapB = AccountSnapshot(
+            accountID: idB,
+            provider: .codex,
+            alias: "公司",
+            source: .isolatedProfile(path: "/tmp/codex"),
+            state: .loaded(QuotaPayload(
+                planBadge: "Plus",
+                windows: [QuotaWindow(id: "5h", label: "5h", remainingPercent: 82)],
+                fetchedAt: now
+            ))
+        )
+
+        #expect(QuotaDisplayMode.remaining.displayedPercent(fromRemaining: 9) == 9)
+        #expect(QuotaDisplayMode.used.displayedPercent(fromRemaining: 9) == 91)
+        #expect(QuotaDisplayMode.used.barFraction(fromRemaining: 9) == 0.91)
+
+        #expect(
+            MenuBarQuotaResolver.resolve(
+                display: .off,
+                snapshots: [snapA, snapB],
+                displayMode: .remaining,
+                lowThresholdPercent: 15,
+                hideUnconfiguredAccounts: true
+            ) == nil
+        )
+
+        let tightestRemaining = MenuBarQuotaResolver.resolve(
+            display: .tightest,
+            snapshots: [snapA, snapB],
+            displayMode: .remaining,
+            lowThresholdPercent: 15,
+            hideUnconfiguredAccounts: true
+        )
+        #expect(tightestRemaining?.text == "9%")
+        #expect(tightestRemaining?.isLow == true)
+
+        let tightestUsed = MenuBarQuotaResolver.resolve(
+            display: .tightest,
+            snapshots: [snapA, snapB],
+            displayMode: .used,
+            lowThresholdPercent: 15,
+            hideUnconfiguredAccounts: true
+        )
+        #expect(tightestUsed?.text == "91%")
+        #expect(tightestUsed?.isLow == true)
+
+        let specificAccount = MenuBarQuotaResolver.resolve(
+            display: .account(idB),
+            snapshots: [snapA, snapB],
+            displayMode: .remaining,
+            lowThresholdPercent: 15,
+            hideUnconfiguredAccounts: true
+        )
+        #expect(specificAccount?.text == "82%")
+        #expect(specificAccount?.isLow == false)
     }
 
     @Test("ProfileLoginCommand quotes paths with spaces and uses HOME + file storage for Antigravity")

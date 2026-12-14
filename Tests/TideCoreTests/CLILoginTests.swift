@@ -133,5 +133,20 @@ struct CLILoginTests {
         let env = ProxyConfiguration.environmentOverrides(for: "127.0.0.1:7890")
         #expect(env["HTTPS_PROXY"] == "http://127.0.0.1:7890")
         #expect(env["HTTP_PROXY"] == "http://127.0.0.1:7890")
+
+        let sysEnv = ProxyConfiguration.environmentOverrides(
+            mode: .system,
+            customProxyURL: "127.0.0.1:9999",
+            systemProxyResolver: { "http://127.0.0.1:7890" }
+        )
+        #expect(sysEnv["HTTPS_PROXY"] == "http://127.0.0.1:7890")
+
+        let directEnv = ProxyConfiguration.environmentOverrides(
+            mode: .direct,
+            customProxyURL: "127.0.0.1:7890",
+            systemProxyResolver: { "http://127.0.0.1:7890" }
+        )
+        #expect(directEnv["HTTPS_PROXY"] == "")
+        #expect(directEnv["ALL_PROXY"] == "")
     }
 }

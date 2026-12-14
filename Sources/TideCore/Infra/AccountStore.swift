@@ -1,11 +1,134 @@
 import Foundation
 
+public enum MultiAccountLayoutStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Show every account under a provider stacked vertically as separate cards/trays.
+    case stacked
+    /// Keep one compact tray per provider with interactive account pills in the header.
+    case pills
+
+    public var id: Self { self }
+}
+
+public enum QuotaDisplayMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Display remaining quota percentage (default).
+    case remaining
+    /// Display used quota percentage (`100 - remaining`).
+    case used
+
+    public var id: Self { self }
+
+    public func displayedPercent(fromRemaining remainingPercent: Double) -> Double {
+        let clamped = min(max(remainingPercent, 0), 100)
+        switch self {
+        case .remaining:
+            return clamped
+        case .used:
+            return max(0, 100 - clamped)
+        }
+    }
+
+    public func barFraction(fromRemaining remainingPercent: Double) -> Double {
+        min(max(displayedPercent(fromRemaining: remainingPercent) / 100.0, 0.0), 1.0)
+    }
+}
+
+public enum MenuBarQuotaDisplay: Codable, Equatable, Hashable, Sendable {
+    case off
+    case tightest
+    case account(UUID)
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        switch raw {
+        case "off":
+            self = .off
+        case "tightest":
+            self = .tightest
+        default:
+            if raw.hasPrefix("account:"),
+               let id = UUID(uuidString: String(raw.dropFirst("account:".count))) {
+                self = .account(id)
+            } else {
+                self = .off
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .off:
+            try container.encode("off")
+        case .tightest:
+            try container.encode("tightest")
+        case .account(let id):
+            try container.encode("account:\(id.uuidString)")
+        }
+    }
+}
+
+public struct MenuBarQuotaBadge: Equatable, Sendable {
+    public let remainingPercent: Double
+    public let displayedPercent: Double
+    public let text: String
+    public let isLow: Bool
+
+    public init(
+        remainingPercent: Double,
+        displayedPercent: Double,
+        text: String,
+        isLow: Bool
+    ) {
+        self.remainingPercent = remainingPercent
+        self.displayedPercent = displayedPercent
+        self.text = text
+        self.isLow = isLow
+    }
+}
+
+public enum MenuBarQuotaResolver {
+    public static func resolve(
+        display: MenuBarQuotaDisplay,
+        snapshots: [AccountSnapshot],
+        displayMode: QuotaDisplayMode,
+        lowThresholdPercent: Double,
+        hideUnconfiguredAccounts: Bool
+    ) -> MenuBarQuotaBadge? {
+        let remaining: Double?
+        switch display {
+        case .off:
+            return nil
+        case .tightest:
+            let visible = snapshots.filter { !$0.shouldHideInPopover(hideUnconfigured: hideUnconfiguredAccounts) }
+            remaining = visible.compactMap(\.tightestPercent).min()
+        case .account(let accountID):
+            remaining = snapshots.first(where: { $0.accountID == accountID })?.tightestPercent
+        }
+
+        guard let remaining else { return nil }
+        let displayed = displayMode.displayedPercent(fromRemaining: remaining)
+        return MenuBarQuotaBadge(
+            remainingPercent: remaining,
+            displayedPercent: displayed,
+            text: QuotaFormatter.percentString(displayed),
+            isLow: remaining <= lowThresholdPercent
+        )
+    }
+}
+
 public struct TidePreferences: Codable, Equatable, Sendable {
     public var accounts: [AccountIdentity]
     public var allowClaudeKeychainRead: Bool
     public var hideUnconfiguredAccounts: Bool
+    public var multiAccountLayout: MultiAccountLayoutStyle
+    public var menuBarQuotaDisplay: MenuBarQuotaDisplay
+    public var quotaDisplayMode: QuotaDisplayMode
+    public var autoRefreshEnabled: Bool
     public var lowThresholdPercent: Double
+    public var lowQuotaNotificationsEnabled: Bool
     public var refreshIntervalSeconds: Int
+    public var proxyMode: ProxyMode
     public var proxyURL: String
     public var selectedAccountByProvider: [ProviderID: UUID]
 
@@ -13,16 +136,28 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         accounts: [AccountIdentity] = AccountIdentity.defaultAccounts(),
         allowClaudeKeychainRead: Bool = false,
         hideUnconfiguredAccounts: Bool = true,
+        multiAccountLayout: MultiAccountLayoutStyle = .stacked,
+        menuBarQuotaDisplay: MenuBarQuotaDisplay = .off,
+        quotaDisplayMode: QuotaDisplayMode = .remaining,
+        autoRefreshEnabled: Bool = true,
         lowThresholdPercent: Double = 15.0,
+        lowQuotaNotificationsEnabled: Bool = false,
         refreshIntervalSeconds: Int = 300,
+        proxyMode: ProxyMode = .system,
         proxyURL: String = "",
         selectedAccountByProvider: [ProviderID: UUID] = [:]
     ) {
         self.accounts = accounts
         self.allowClaudeKeychainRead = allowClaudeKeychainRead
         self.hideUnconfiguredAccounts = hideUnconfiguredAccounts
+        self.multiAccountLayout = multiAccountLayout
+        self.menuBarQuotaDisplay = menuBarQuotaDisplay
+        self.quotaDisplayMode = quotaDisplayMode
+        self.autoRefreshEnabled = autoRefreshEnabled
         self.lowThresholdPercent = lowThresholdPercent
+        self.lowQuotaNotificationsEnabled = lowQuotaNotificationsEnabled
         self.refreshIntervalSeconds = refreshIntervalSeconds
+        self.proxyMode = proxyMode
         self.proxyURL = proxyURL
         self.selectedAccountByProvider = selectedAccountByProvider
     }
@@ -31,8 +166,14 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         case accounts
         case allowClaudeKeychainRead
         case hideUnconfiguredAccounts
+        case multiAccountLayout
+        case menuBarQuotaDisplay
+        case quotaDisplayMode
+        case autoRefreshEnabled
         case lowThresholdPercent
+        case lowQuotaNotificationsEnabled
         case refreshIntervalSeconds
+        case proxyMode
         case proxyURL
         case selectedAccountByProvider
     }
@@ -43,9 +184,20 @@ public struct TidePreferences: Codable, Equatable, Sendable {
             ?? AccountIdentity.defaultAccounts()
         self.allowClaudeKeychainRead = try container.decodeIfPresent(Bool.self, forKey: .allowClaudeKeychainRead) ?? false
         self.hideUnconfiguredAccounts = try container.decodeIfPresent(Bool.self, forKey: .hideUnconfiguredAccounts) ?? true
+        self.multiAccountLayout = try container.decodeIfPresent(MultiAccountLayoutStyle.self, forKey: .multiAccountLayout) ?? .stacked
+        self.menuBarQuotaDisplay = try container.decodeIfPresent(MenuBarQuotaDisplay.self, forKey: .menuBarQuotaDisplay) ?? .off
+        self.quotaDisplayMode = try container.decodeIfPresent(QuotaDisplayMode.self, forKey: .quotaDisplayMode) ?? .remaining
+        self.autoRefreshEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoRefreshEnabled) ?? true
         self.lowThresholdPercent = try container.decodeIfPresent(Double.self, forKey: .lowThresholdPercent) ?? 15.0
+        self.lowQuotaNotificationsEnabled = try container.decodeIfPresent(Bool.self, forKey: .lowQuotaNotificationsEnabled) ?? false
         self.refreshIntervalSeconds = try container.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 300
-        self.proxyURL = try container.decodeIfPresent(String.self, forKey: .proxyURL) ?? ""
+        let decodedProxyURL = try container.decodeIfPresent(String.self, forKey: .proxyURL) ?? ""
+        self.proxyURL = decodedProxyURL
+        if let decodedMode = try container.decodeIfPresent(ProxyMode.self, forKey: .proxyMode) {
+            self.proxyMode = decodedMode
+        } else {
+            self.proxyMode = decodedProxyURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .system : .custom
+        }
         self.selectedAccountByProvider = try container.decodeIfPresent([ProviderID: UUID].self, forKey: .selectedAccountByProvider) ?? [:]
     }
 }

@@ -67,6 +67,17 @@ public protocol HTTPClient: Sendable {
     func send(_ request: HTTPRequest) async throws -> HTTPResponse
 }
 
+public enum ProxyMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Follow macOS system proxy settings for both URLSession and CLI subprocesses.
+    case system
+    /// Use an explicit user-configured proxy URL (`http://` or `socks5://`).
+    case custom
+    /// Bypass system proxy and connect directly.
+    case direct
+
+    public var id: Self { self }
+}
+
 public enum ProxyConfiguration {
     public static func normalizedURLString(_ raw: String?) -> String? {
         guard let raw else { return nil }
@@ -76,6 +87,21 @@ public enum ProxyConfiguration {
             return trimmed
         }
         return "http://\(trimmed)"
+    }
+
+    public static func effectiveProxyURL(
+        mode: ProxyMode,
+        customProxyURL: String?,
+        systemProxyResolver: () -> String? = systemProxyURL
+    ) -> String? {
+        switch mode {
+        case .system:
+            return normalizedURLString(systemProxyResolver())
+        case .custom:
+            return normalizedURLString(customProxyURL)
+        case .direct:
+            return nil
+        }
     }
 
     public static func environmentOverrides(for rawProxy: String?) -> [String: String] {
@@ -94,58 +120,106 @@ public enum ProxyConfiguration {
         ]
     }
 
-    public static func makeSession(proxyURL rawProxy: String?) -> URLSession {
-        guard let urlStr = normalizedURLString(rawProxy),
-              let url = URL(string: urlStr),
-              let host = url.host,
-              let port = url.port else {
+    public static func environmentOverrides(
+        mode: ProxyMode,
+        customProxyURL: String?,
+        systemProxyResolver: () -> String? = systemProxyURL
+    ) -> [String: String] {
+        switch mode {
+        case .direct:
+            return [
+                "HTTP_PROXY": "",
+                "HTTPS_PROXY": "",
+                "ALL_PROXY": "",
+                "http_proxy": "",
+                "https_proxy": "",
+                "all_proxy": ""
+            ]
+        case .system:
+            return environmentOverrides(for: systemProxyResolver())
+        case .custom:
+            return environmentOverrides(for: customProxyURL)
+        }
+    }
+
+    public static func makeSession(
+        mode: ProxyMode = .custom,
+        proxyURL rawProxy: String?
+    ) -> URLSession {
+        switch mode {
+        case .system:
             return .shared
-        }
-        let config = URLSessionConfiguration.ephemeral
-        let scheme = (url.scheme ?? "http").lowercased()
-        if scheme.hasPrefix("socks") {
+        case .direct:
+            let config = URLSessionConfiguration.ephemeral
             config.connectionProxyDictionary = [
-                kCFNetworkProxiesSOCKSEnable as String: true,
-                kCFNetworkProxiesSOCKSProxy as String: host,
-                kCFNetworkProxiesSOCKSPort as String: port
+                kCFNetworkProxiesHTTPEnable as String: false,
+                kCFNetworkProxiesHTTPSEnable as String: false,
+                kCFNetworkProxiesSOCKSEnable as String: false,
+                kCFNetworkProxiesProxyAutoConfigEnable as String: false
             ]
-        } else {
-            config.connectionProxyDictionary = [
-                kCFNetworkProxiesHTTPEnable as String: true,
-                kCFNetworkProxiesHTTPProxy as String: host,
-                kCFNetworkProxiesHTTPPort as String: port,
-                kCFNetworkProxiesHTTPSEnable as String: true,
-                kCFNetworkProxiesHTTPSProxy as String: host,
-                kCFNetworkProxiesHTTPSPort as String: port
-            ]
+            return URLSession(configuration: config)
+        case .custom:
+            guard let urlStr = normalizedURLString(rawProxy),
+                  let url = URL(string: urlStr),
+                  let host = url.host,
+                  let port = url.port else {
+                return .shared
+            }
+            let config = URLSessionConfiguration.ephemeral
+            let scheme = (url.scheme ?? "http").lowercased()
+            if scheme.hasPrefix("socks") {
+                config.connectionProxyDictionary = [
+                    kCFNetworkProxiesSOCKSEnable as String: true,
+                    kCFNetworkProxiesSOCKSProxy as String: host,
+                    kCFNetworkProxiesSOCKSPort as String: port
+                ]
+            } else {
+                config.connectionProxyDictionary = [
+                    kCFNetworkProxiesHTTPEnable as String: true,
+                    kCFNetworkProxiesHTTPProxy as String: host,
+                    kCFNetworkProxiesHTTPPort as String: port,
+                    kCFNetworkProxiesHTTPSEnable as String: true,
+                    kCFNetworkProxiesHTTPSProxy as String: host,
+                    kCFNetworkProxiesHTTPSPort as String: port
+                ]
+            }
+            return URLSession(configuration: config)
         }
-        return URLSession(configuration: config)
+    }
+
+    /// Reads explicitly enabled macOS system proxy settings (never probes loopback ports).
+    public static func systemProxyURL() -> String? {
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
+            return nil
+        }
+        if let httpsEnabled = settings[kCFNetworkProxiesHTTPSEnable as String] as? Int,
+           httpsEnabled == 1,
+           let host = settings[kCFNetworkProxiesHTTPSProxy as String] as? String,
+           let port = settings[kCFNetworkProxiesHTTPSPort as String] as? Int,
+           !host.isEmpty, port > 0 {
+            return "http://\(host):\(port)"
+        }
+        if let httpEnabled = settings[kCFNetworkProxiesHTTPEnable as String] as? Int,
+           httpEnabled == 1,
+           let host = settings[kCFNetworkProxiesHTTPProxy as String] as? String,
+           let port = settings[kCFNetworkProxiesHTTPPort as String] as? Int,
+           !host.isEmpty, port > 0 {
+            return "http://\(host):\(port)"
+        }
+        if let socksEnabled = settings[kCFNetworkProxiesSOCKSEnable as String] as? Int,
+           socksEnabled == 1,
+           let host = settings[kCFNetworkProxiesSOCKSProxy as String] as? String,
+           let port = settings[kCFNetworkProxiesSOCKSPort as String] as? Int,
+           !host.isEmpty, port > 0 {
+            return "socks5://\(host):\(port)"
+        }
+        return nil
     }
 
     /// Detects an active macOS system proxy or a locally listening proxy port (e.g. FlClash/Clash on 127.0.0.1:7890).
     public static func detectLocalProxyURL() -> String? {
-        if let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] {
-            if let httpsEnabled = settings[kCFNetworkProxiesHTTPSEnable as String] as? Int,
-               httpsEnabled == 1,
-               let host = settings[kCFNetworkProxiesHTTPSProxy as String] as? String,
-               let port = settings[kCFNetworkProxiesHTTPSPort as String] as? Int,
-               !host.isEmpty, port > 0 {
-                return "http://\(host):\(port)"
-            }
-            if let httpEnabled = settings[kCFNetworkProxiesHTTPEnable as String] as? Int,
-               httpEnabled == 1,
-               let host = settings[kCFNetworkProxiesHTTPProxy as String] as? String,
-               let port = settings[kCFNetworkProxiesHTTPPort as String] as? Int,
-               !host.isEmpty, port > 0 {
-                return "http://\(host):\(port)"
-            }
-            if let socksEnabled = settings[kCFNetworkProxiesSOCKSEnable as String] as? Int,
-               socksEnabled == 1,
-               let host = settings[kCFNetworkProxiesSOCKSProxy as String] as? String,
-               let port = settings[kCFNetworkProxiesSOCKSPort as String] as? Int,
-               !host.isEmpty, port > 0 {
-                return "socks5://\(host):\(port)"
-            }
+        if let system = systemProxyURL() {
+            return system
         }
 
         let commonPorts: [UInt16] = [7890, 7897, 6152, 1087, 10808, 10809]
@@ -199,8 +273,8 @@ public struct URLSessionHTTPClient: HTTPClient {
         self.session = session
     }
 
-    public init(proxyURL: String?) {
-        self.session = ProxyConfiguration.makeSession(proxyURL: proxyURL)
+    public init(proxyMode: ProxyMode = .custom, proxyURL: String?) {
+        self.session = ProxyConfiguration.makeSession(mode: proxyMode, proxyURL: proxyURL)
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {

@@ -41,6 +41,7 @@ struct TideCLIMain {
 
         let registry = ProviderRegistry.live(
             allowClaudeKeychainRead: prefs.allowClaudeKeychainRead,
+            proxyMode: prefs.proxyMode,
             proxyURL: prefs.proxyURL
         )
         let snapshots = await registry.fetchAll(accounts: targetAccounts)

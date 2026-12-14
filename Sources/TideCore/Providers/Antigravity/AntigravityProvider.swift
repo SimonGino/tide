@@ -97,7 +97,9 @@ public struct AntigravityProvider: QuotaProviderAdapter {
     private let environment: EnvironmentReading
     private let clock: ClockProviding
     private let retryDelayNanoseconds: UInt64
+    private let proxyMode: ProxyMode
     private let proxyURL: String?
+    private let systemProxyResolver: @Sendable () -> String?
 
     public init(
         processRunner: ProcessRunning = LocalProcessRunner(),
@@ -105,14 +107,18 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         environment: EnvironmentReading = ProcessEnvironmentReader(),
         clock: ClockProviding = SystemClock(),
         retryDelayNanoseconds: UInt64 = 400_000_000,
-        proxyURL: String? = nil
+        proxyMode: ProxyMode = .system,
+        proxyURL: String? = nil,
+        systemProxyResolver: @escaping @Sendable () -> String? = ProxyConfiguration.systemProxyURL
     ) {
         self.processRunner = processRunner
         self.fileAccess = fileAccess
         self.environment = environment
         self.clock = clock
         self.retryDelayNanoseconds = retryDelayNanoseconds
+        self.proxyMode = proxyMode
         self.proxyURL = proxyURL
+        self.systemProxyResolver = systemProxyResolver
     }
 
     public func resolveCLIPath() -> String? {
@@ -145,7 +151,11 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             )
         }
 
-        var envOverrides = ProxyConfiguration.environmentOverrides(for: proxyURL)
+        var envOverrides = ProxyConfiguration.environmentOverrides(
+            mode: proxyMode,
+            customProxyURL: proxyURL,
+            systemProxyResolver: systemProxyResolver
+        )
         envOverrides["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         switch account.source {
         case .systemDefault:
@@ -252,11 +262,16 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         let markers = [
             "eof",
             "connection reset",
+            "connection refused",
             "broken pipe",
             "timeout",
             "timed out",
+            "deadline exceeded",
             "tls handshake",
+            "tls:",
+            "x509",
             "dial tcp",
+            "no such host",
             "network is unreachable",
             "temporary failure",
             "502",
@@ -264,6 +279,23 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             "504"
         ]
         return markers.contains { lower.contains($0) }
+    }
+
+    static func transientNetworkMessage(for output: String) -> String {
+        let lower = output.lowercased()
+        if lower.contains("timeout") || lower.contains("timed out") || lower.contains("deadline exceeded") {
+            return "Antigravity 请求超时，请重试"
+        }
+        if lower.contains("tls handshake") || lower.contains("tls:") || lower.contains("x509") {
+            return "Antigravity TLS 握手失败，请检查网络或代理"
+        }
+        if lower.contains("502") || lower.contains("503") || lower.contains("504") {
+            return "Antigravity 服务暂不可用，请稍后重试"
+        }
+        if lower.contains("eof") || lower.contains("connection reset") || lower.contains("broken pipe") {
+            return "Antigravity 网络连接中断（EOF），请重试"
+        }
+        return "Antigravity 网络连接失败，请检查网络或代理"
     }
 
     static func classifyErrorState(
@@ -292,7 +324,7 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             return .error(message: "请升级 agy CLI 至 v1.5.22 及以上", cached: nil)
         }
         if isTransientNetworkError(output) {
-            return .error(message: "Antigravity 网络连接中断（EOF），请重试", cached: nil)
+            return .error(message: transientNetworkMessage(for: output), cached: nil)
         }
         return .error(message: "agy usage 执行失败（exit \(exitCode)）", cached: nil)
     }

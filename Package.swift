@@ -27,7 +27,8 @@ let package = Package(
             dependencies: ["TideCore"],
             path: "Sources/TideApp",
             resources: [
-                .copy("Resources/ProviderIcons")
+                .copy("Resources/ProviderIcons"),
+                .copy("Resources/MenuBarIcon")
             ]
         ),
         .testTarget(

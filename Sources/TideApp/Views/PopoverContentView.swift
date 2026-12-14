@@ -4,22 +4,66 @@ import TideCore
 struct PopoverContentView: View {
     let groups: [ProviderGroup]
     let selectedAccountByProvider: [ProviderID: UUID]
+    var multiAccountLayout: MultiAccountLayoutStyle = .stacked
+    var quotaDisplayMode: QuotaDisplayMode = .remaining
     let lowThresholdPercent: Double
     let isRefreshing: Bool
     let lastUpdated: Date?
     let now: Date
+    var enablesScrollOverflow: Bool = false
     let onSelectAccount: (ProviderID, UUID) -> Void
     let onRefresh: () -> Void
+    var onRefreshAccount: ((UUID) -> Void)? = nil
     let onOpenSettings: () -> Void
     let onQuit: () -> Void
+    var onNaturalHeightChange: ((CGFloat) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var measuredCardsHeight: CGFloat = 0
+    @State private var measuredFooterHeight: CGFloat = 0
 
     private var totalAccounts: Int {
         groups.reduce(0) { $0 + $1.accounts.count }
     }
 
     var body: some View {
+        Group {
+            if enablesScrollOverflow {
+                ViewThatFits(in: .vertical) {
+                    staticBody
+
+                    VStack(alignment: .leading, spacing: 11) {
+                        ScrollView(.vertical) {
+                            cardsList
+                                .padding(.horizontal, 13)
+                                .padding(.top, 12)
+                        }
+                        .scrollIndicators(.automatic)
+
+                        footerSection
+                            .padding(.horizontal, 13)
+                            .padding(.bottom, 12)
+                    }
+                    .frame(width: TideTheme.popoverWidth)
+                }
+            } else {
+                staticBody
+            }
+        }
+    }
+
+    private var staticBody: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            cardsList
+            footerSection
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 12)
+        .frame(width: TideTheme.popoverWidth)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var cardsList: some View {
         VStack(alignment: .leading, spacing: 11) {
             if groups.isEmpty {
                 emptyPopoverCard
@@ -28,21 +72,40 @@ struct PopoverContentView: View {
                     ProviderCardView(
                         group: group,
                         selectedAccountID: selectedAccountByProvider[group.provider],
+                        multiAccountLayout: multiAccountLayout,
+                        quotaDisplayMode: quotaDisplayMode,
                         lowThresholdPercent: lowThresholdPercent,
                         now: now,
                         onSelectAccount: { id in onSelectAccount(group.provider, id) },
-                        onRefresh: onRefresh,
+                        onRefreshAccount: { id in
+                            if let onRefreshAccount {
+                                onRefreshAccount(id)
+                            } else {
+                                onRefresh()
+                            }
+                        },
                         onOpenSettings: onOpenSettings
                     )
                 }
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            measuredCardsHeight = newHeight
+            reportNaturalHeight()
+        }
+    }
 
+    private var footerSection: some View {
+        VStack(alignment: .leading, spacing: 11) {
             Divider()
                 .opacity(0.5)
                 .padding(.top, 1)
 
             HStack(spacing: 10) {
-                Text("\(QuotaFormatter.relativeUpdatedString(from: lastUpdated, now: now)) · \(totalAccounts) 账号")
+                Text(footerSummaryText)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -85,10 +148,23 @@ struct PopoverContentView: View {
                 .help("退出 Tide (⌘Q)")
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 12)
-        .frame(width: TideTheme.popoverWidth)
-        .fixedSize(horizontal: true, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            measuredFooterHeight = newHeight
+            reportNaturalHeight()
+        }
+    }
+
+    private func reportNaturalHeight() {
+        guard measuredCardsHeight > 0, measuredFooterHeight > 0 else { return }
+        // top padding (12) + cards + spacing (11) + footer + bottom padding (12)
+        onNaturalHeightChange?(measuredCardsHeight + measuredFooterHeight + 35)
+    }
+
+    private var footerSummaryText: String {
+        let base = "\(QuotaFormatter.relativeUpdatedString(from: lastUpdated, now: now)) · \(totalAccounts) 账号"
+        return quotaDisplayMode == .used ? "\(base) · 已用" : base
     }
 
     private var emptyPopoverCard: some View {
@@ -127,16 +203,20 @@ struct PopoverContentView: View {
 private struct ProviderCardView: View {
     let group: ProviderGroup
     let selectedAccountID: UUID?
+    let multiAccountLayout: MultiAccountLayoutStyle
+    let quotaDisplayMode: QuotaDisplayMode
     let lowThresholdPercent: Double
     let now: Date
     let onSelectAccount: (UUID) -> Void
-    let onRefresh: () -> Void
+    let onRefreshAccount: (UUID) -> Void
     let onOpenSettings: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isMultiAccount = group.accounts.count > 1
         let selected = group.resolvedSelectedAccount(selectedID: selectedAccountID)
+
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 6) {
                 ProviderIconView(provider: group.provider, size: 15)
@@ -145,7 +225,7 @@ private struct ProviderCardView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                if let plan = selected?.planBadge, group.accounts.count > 1 {
+                if isMultiAccount, multiAccountLayout == .pills, let plan = selected?.planBadge {
                     Text(plan)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -154,13 +234,21 @@ private struct ProviderCardView: View {
 
                 Spacer(minLength: 4)
 
-                if group.accounts.count > 1 {
-                    AccountPillSwitcher(
-                        accounts: group.accounts,
-                        selectedID: selected?.accountID,
-                        lowThresholdPercent: lowThresholdPercent,
-                        onSelect: onSelectAccount
-                    )
+                if isMultiAccount {
+                    if multiAccountLayout == .pills {
+                        AccountPillSwitcher(
+                            accounts: group.accounts,
+                            selectedID: selected?.accountID,
+                            quotaDisplayMode: quotaDisplayMode,
+                            lowThresholdPercent: lowThresholdPercent,
+                            onSelect: onSelectAccount
+                        )
+                    } else {
+                        Text("\(group.accounts.count) 账号")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 } else if let plan = selected?.planBadge {
                     Text(plan)
                         .font(.system(size: 11, weight: .medium))
@@ -169,12 +257,28 @@ private struct ProviderCardView: View {
             }
             .padding(.horizontal, 2)
 
-            if let selected {
+            if isMultiAccount && multiAccountLayout == .stacked {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(group.accounts) { account in
+                        AccountMetricsTray(
+                            snapshot: account,
+                            showAccountHeader: true,
+                            quotaDisplayMode: quotaDisplayMode,
+                            lowThresholdPercent: lowThresholdPercent,
+                            now: now,
+                            onRefresh: { onRefreshAccount(account.accountID) },
+                            onOpenSettings: onOpenSettings
+                        )
+                    }
+                }
+            } else if let selected {
                 AccountMetricsTray(
                     snapshot: selected,
+                    showAccountHeader: false,
+                    quotaDisplayMode: quotaDisplayMode,
                     lowThresholdPercent: lowThresholdPercent,
                     now: now,
-                    onRefresh: onRefresh,
+                    onRefresh: { onRefreshAccount(selected.accountID) },
                     onOpenSettings: onOpenSettings
                 )
             }
@@ -185,6 +289,7 @@ private struct ProviderCardView: View {
 private struct AccountPillSwitcher: View {
     let accounts: [AccountSnapshot]
     let selectedID: UUID?
+    let quotaDisplayMode: QuotaDisplayMode
     let lowThresholdPercent: Double
     let onSelect: (UUID) -> Void
 
@@ -227,7 +332,8 @@ private struct AccountPillSwitcher: View {
 
     private func pillLabel(for account: AccountSnapshot) -> String {
         if let pct = account.tightestPercent {
-            return "\(account.alias) \(QuotaFormatter.percentString(pct))"
+            let displayed = quotaDisplayMode.displayedPercent(fromRemaining: pct)
+            return "\(account.alias) \(QuotaFormatter.percentString(displayed))"
         }
         return account.alias
     }
@@ -235,6 +341,8 @@ private struct AccountPillSwitcher: View {
 
 private struct AccountMetricsTray: View {
     let snapshot: AccountSnapshot
+    let showAccountHeader: Bool
+    let quotaDisplayMode: QuotaDisplayMode
     let lowThresholdPercent: Double
     let now: Date
     let onRefresh: () -> Void
@@ -244,19 +352,67 @@ private struct AccountMetricsTray: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if showAccountHeader {
+                HStack(alignment: .center, spacing: 5) {
+                    Circle()
+                        .fill(headerDotColor)
+                        .frame(width: 5.5, height: 5.5)
+
+                    Text(snapshot.alias.isEmpty ? "默认" : snapshot.alias)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if let plan = snapshot.planBadge {
+                        Text(plan)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Divider()
+                    .opacity(0.35)
+            }
+
             if !snapshot.windows.isEmpty {
                 ForEach(snapshot.windows) { window in
                     QuotaRowView(
                         window: window,
+                        quotaDisplayMode: quotaDisplayMode,
                         lowThresholdPercent: lowThresholdPercent,
                         now: now
                     )
                 }
                 if let banner = staleStatusBanner {
-                    Text(banner)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 2)
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(TideTheme.fillColor(for: .warning, colorScheme: colorScheme))
+
+                        Text(banner.text)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Spacer(minLength: 4)
+
+                        switch banner.action {
+                        case .retry:
+                            Button("重试", action: onRefresh)
+                                .font(.system(size: 10, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        case .openSettings:
+                            Button("去设置", action: onOpenSettings)
+                                .font(.system(size: 10, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                    }
+                    .padding(.top, 3)
                 }
             } else {
                 emptyStateRow
@@ -271,18 +427,57 @@ private struct AccountMetricsTray: View {
         )
     }
 
-    private var staleStatusBanner: String? {
+    private var headerDotColor: Color {
+        if !snapshot.windows.isEmpty {
+            let severity = snapshot.tightestSeverity(lowThreshold: lowThresholdPercent)
+            return TideTheme.fillColor(for: severity, colorScheme: colorScheme)
+        }
         switch snapshot.state {
-        case .rateLimited(let retryAt, .some):
+        case .authExpired, .rateLimited:
+            return TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+        case .error:
+            return TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+        default:
+            return Color.secondary.opacity(0.55)
+        }
+    }
+
+    private struct StaleBannerInfo {
+        enum Action {
+            case retry
+            case openSettings
+        }
+        let text: String
+        let action: Action
+    }
+
+    private var staleStatusBanner: StaleBannerInfo? {
+        switch snapshot.state {
+        case .rateLimited(let retryAt, .some(let payload)):
             let wait = QuotaFormatter.resetCountdown(from: now, to: retryAt) ?? "稍后"
-            return "接口限流中（显示缓存，\(wait)后重试）"
-        case .authExpired(let msg, .some):
-            return "\(msg)（显示上次缓存）"
-        case .error(let msg, .some):
-            return "\(msg)（显示上次缓存）"
+            let age = QuotaFormatter.cacheAgeString(from: payload.fetchedAt, now: now)
+            return StaleBannerInfo(text: "接口限流中（\(age)，\(wait)后重试）", action: .retry)
+        case .authExpired(let msg, .some(let payload)):
+            let age = QuotaFormatter.cacheAgeString(from: payload.fetchedAt, now: now)
+            return StaleBannerInfo(text: "\(msg)（\(age)）", action: .openSettings)
+        case .error(let msg, .some(let payload)):
+            let age = QuotaFormatter.cacheAgeString(from: payload.fetchedAt, now: now)
+            let compact = compactRetryMessage(msg)
+            return StaleBannerInfo(text: "\(compact)（\(age)）", action: .retry)
         default:
             return nil
         }
+    }
+
+    private func compactRetryMessage(_ message: String) -> String {
+        var result = message
+        for suffix in ["，请稍后重试", "，请重试", ", 请重试", "，请检查网络或代理"] {
+            if result.hasSuffix(suffix) {
+                result = String(result.dropLast(suffix.count))
+                break
+            }
+        }
+        return result
     }
 
     @ViewBuilder
@@ -347,6 +542,7 @@ private struct AccountMetricsTray: View {
 
 private struct QuotaRowView: View {
     let window: QuotaWindow
+    let quotaDisplayMode: QuotaDisplayMode
     let lowThresholdPercent: Double
     let now: Date
 
@@ -356,6 +552,7 @@ private struct QuotaRowView: View {
         let severity = window.severity(lowThreshold: lowThresholdPercent)
         let fillColor = TideTheme.fillColor(for: severity, colorScheme: colorScheme)
         let resetText = QuotaFormatter.resetCountdown(from: now, to: window.resetsAt) ?? ""
+        let displayedPercent = quotaDisplayMode.displayedPercent(fromRemaining: window.remainingPercent)
 
         HStack(spacing: 7) {
             Text(window.label)
@@ -385,7 +582,7 @@ private struct QuotaRowView: View {
                     )
             }
 
-            Text(QuotaFormatter.percentString(window.remainingPercent))
+            Text(QuotaFormatter.percentString(displayedPercent))
                 .font(.system(size: 11.5, weight: severity == .low ? .semibold : .medium))
                 .foregroundStyle(severity == .low ? fillColor : .primary)
                 .monospacedDigit()
@@ -394,7 +591,7 @@ private struct QuotaRowView: View {
     }
 
     private func barFillWidth(severity: QuotaSeverity) -> CGFloat {
-        let raw = CGFloat(window.clampedBarFraction) * TideTheme.barWidth
+        let raw = CGFloat(quotaDisplayMode.barFraction(fromRemaining: window.remainingPercent)) * TideTheme.barWidth
         if severity == .low {
             return max(raw, TideTheme.barHeight)
         }

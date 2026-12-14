@@ -257,6 +257,73 @@ struct AntigravityCodexTests {
         }
     }
 
+    @Test("AntigravityProvider respects ProxyMode system/custom/direct and differentiates transient errors")
+    func antigravityProxyModesAndErrorDetails() async {
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+        let account = AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
+        let okResult = ProcessResult(
+            exitCode: 0,
+            stdout: #"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g5","window":"5h","remaining_fraction":0.9}]}]}}}"#,
+            stderr: ""
+        )
+
+        // .system mode injects macOS system proxy into agy subprocess
+        let runnerSystem = MockProcessRunner()
+        runnerSystem.resultToReturn = okResult
+        let systemProvider = AntigravityProvider(
+            processRunner: runnerSystem,
+            fileAccess: files,
+            environment: MockEnv(),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000)),
+            retryDelayNanoseconds: 0,
+            proxyMode: .system,
+            proxyURL: "http://127.0.0.1:9999",
+            systemProxyResolver: { "http://127.0.0.1:7890" }
+        )
+        _ = await systemProvider.fetch(account: account)
+        #expect(runnerSystem.lastEnvOverrides["HTTPS_PROXY"] == "http://127.0.0.1:7890")
+
+        // .direct mode explicitly clears proxy env vars
+        let runnerDirect = MockProcessRunner()
+        runnerDirect.resultToReturn = okResult
+        let directProvider = AntigravityProvider(
+            processRunner: runnerDirect,
+            fileAccess: files,
+            environment: MockEnv(),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000)),
+            retryDelayNanoseconds: 0,
+            proxyMode: .direct,
+            proxyURL: "http://127.0.0.1:7890",
+            systemProxyResolver: { "http://127.0.0.1:7890" }
+        )
+        _ = await directProvider.fetch(account: account)
+        #expect(runnerDirect.lastEnvOverrides["HTTPS_PROXY"] == "")
+        #expect(runnerDirect.lastEnvOverrides["HTTP_PROXY"] == "")
+
+        // Differentiated transient network error messages
+        if case .error(let timeoutMsg, _) = AntigravityProvider.classifyErrorState(exitCode: 1, output: "context deadline exceeded (Client.Timeout)") {
+            #expect(timeoutMsg.contains("超时"))
+        } else {
+            Issue.record("Expected timeout error state")
+        }
+        if case .error(let tlsMsg, _) = AntigravityProvider.classifyErrorState(exitCode: 1, output: "net/http: TLS handshake timeout") {
+            #expect(tlsMsg.contains("超时") || tlsMsg.contains("TLS"))
+        } else {
+            Issue.record("Expected TLS error state")
+        }
+        if case .error(let tlsOnlyMsg, _) = AntigravityProvider.classifyErrorState(exitCode: 1, output: "x509: certificate signed by unknown authority") {
+            #expect(tlsOnlyMsg.contains("TLS"))
+        } else {
+            Issue.record("Expected x509 TLS error state")
+        }
+        if case .error(let unavailableMsg, _) = AntigravityProvider.classifyErrorState(exitCode: 1, output: "HTTP 503 Service Unavailable") {
+            #expect(unavailableMsg.contains("暂不可用"))
+        } else {
+            Issue.record("Expected 503 unavailable error state")
+        }
+    }
+
     @Test("CodexUsageMapper parses 5h/7d/30d windows and never mutates auth.json")
     func codexReadOnlyAndMapping() async throws {
         let now = Date(timeIntervalSince1970: 1_797_220_000)

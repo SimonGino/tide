@@ -3,54 +3,59 @@ import SwiftUI
 import TideCore
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case accounts = "多账号"
-    case general = "通用与安全"
+    case accounts = "账号"
+    case quota = "额度"
+    case networkAndPrivacy = "网络与隐私"
+    case about = "关于"
     var id: Self { self }
 }
 
 struct SettingsView: View {
     @Bindable var appState: TideAppState
-    @State var selectedTab: SettingsTab = .accounts
+    @State var selectedTab: SettingsTab = .quota
+    @State private var showAdvancedQuota = false
     @State private var addAccountProvider: ProviderID?
     @State private var copiedAccountID: UUID?
     @State private var copiedLoginURL = false
     @State private var verificationCode: String = ""
     @State private var proxyDraft: String = ""
     @State private var proxySavedFeedback = false
+    @FocusState private var isVerificationCodeFocused: Bool
 
     @Environment(\.colorScheme) private var colorScheme
 
+    private static let refreshIntervalOptions: [(label: String, seconds: Int)] = [
+        ("3分", 180),
+        ("5分", 300),
+        ("10分", 600),
+        ("15分", 900)
+    ]
+
+    private static let lowThresholdOptions: [Double] = [5, 10, 15, 20, 25, 30]
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Picker("", selection: $selectedTab) {
-                    ForEach(SettingsTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 220)
-                Spacer()
-            }
-            .padding(.vertical, 10)
-            .background(Color(nsColor: .windowBackgroundColor))
+            topTabBar
 
             Divider()
+                .opacity(colorScheme == .dark ? 0.65 : 0.45)
 
             Group {
                 switch selectedTab {
                 case .accounts:
                     accountsTab
-                case .general:
-                    generalTab
+                case .quota:
+                    quotaTab
+                case .networkAndPrivacy:
+                    networkAndPrivacyTab
+                case .about:
+                    aboutTab
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 520, height: 520)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: 620, height: 540)
+        .background(pageBackgroundColor)
         .onAppear {
             proxyDraft = appState.preferences.proxyURL
             appState.refreshDetectedLocalProxy()
@@ -58,6 +63,18 @@ struct SettingsView: View {
         .onChange(of: appState.preferences.proxyURL) { _, newValue in
             if proxyDraft != newValue {
                 proxyDraft = newValue
+            }
+        }
+        .onChange(of: appState.settingsPresentationRequest, initial: true) { _, request in
+            guard let request else { return }
+            selectedTab = request.tab
+            if request.focusVerificationCode {
+                focusVerificationCodeFieldIfNeeded()
+            }
+        }
+        .onChange(of: appState.activeBrowserLogin?.phase) { _, phase in
+            if case .awaitingBrowser(_, let acceptsCode, _) = phase, acceptsCode, NSApp.isActive {
+                focusVerificationCodeFieldIfNeeded()
             }
         }
         .sheet(item: $addAccountProvider) { initialProvider in
@@ -71,6 +88,289 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Top Navigation Bar
+
+    private var topTabBar: some View {
+        HStack(spacing: 20) {
+            ForEach(SettingsTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 10)
+        .background(headerBackgroundColor)
+    }
+
+    // MARK: - Quota Tab
+
+    private var quotaTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                settingsCard {
+                    settingsRow(title: "菜单栏显示额度") {
+                        menuBarQuotaPicker
+                    }
+
+                    rowDivider
+
+                    settingsRow(title: "额度显示") {
+                        SettingsSegmentedPill(
+                            selection: Binding(
+                                get: { appState.preferences.quotaDisplayMode },
+                                set: { appState.updateQuotaDisplayMode($0) }
+                            ),
+                            options: [
+                                (.used, "已用"),
+                                (.remaining, "剩余")
+                            ]
+                        )
+                    }
+
+                    rowDivider
+
+                    settingsRow(title: "多账号排布") {
+                        SettingsSegmentedPill(
+                            selection: Binding(
+                                get: { appState.preferences.multiAccountLayout },
+                                set: { appState.updateMultiAccountLayout($0) }
+                            ),
+                            options: [
+                                (.stacked, "上下展开"),
+                                (.pills, "胶囊切换")
+                            ]
+                        )
+                    }
+
+                    rowDivider
+
+                    settingsRow(title: "额度刷新") {
+                        SettingsSegmentedPill(
+                            selection: Binding(
+                                get: { appState.preferences.autoRefreshEnabled },
+                                set: { appState.updateAutoRefreshEnabled($0) }
+                            ),
+                            options: [
+                                (true, "自动"),
+                                (false, "仅手动")
+                            ]
+                        )
+                    }
+
+                    if appState.preferences.autoRefreshEnabled {
+                        rowDivider
+
+                        settingsRow(title: "刷新间隔") {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.refreshIntervalSeconds },
+                                    set: { appState.updateRefreshInterval($0) }
+                                ),
+                                options: Self.refreshIntervalOptions.map { ($0.seconds, $0.label) }
+                            )
+                        }
+                    }
+
+                    rowDivider
+
+                    settingsRow(title: "低额度标红阈值") {
+                        SettingsSegmentedPill(
+                            selection: Binding(
+                                get: { snappedLowThreshold(appState.preferences.lowThresholdPercent) },
+                                set: { appState.updateLowThreshold($0) }
+                            ),
+                            options: Self.lowThresholdOptions.map { ($0, "\(Int($0))%") }
+                        )
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showAdvancedQuota.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("高级")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .rotationEffect(.degrees(showAdvancedQuota ? 90 : 0))
+                        }
+                        .foregroundStyle(.primary.opacity(0.82))
+                        .padding(.leading, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showAdvancedQuota {
+                        settingsCard {
+                            settingsRow(
+                                title: "隐藏未登录默认厂商",
+                                subtitle: "未订阅或未登录的默认厂商不占弹窗空间；手动添加账号与异常提醒始终保留。"
+                            ) {
+                                SettingsSegmentedPill(
+                                    selection: Binding(
+                                        get: { appState.preferences.hideUnconfiguredAccounts },
+                                        set: { appState.updateHideUnconfiguredAccounts($0) }
+                                    ),
+                                    options: [
+                                        (false, "关闭"),
+                                        (true, "开启")
+                                    ]
+                                )
+                            }
+
+                            rowDivider
+
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Text("Antigravity 遵循官方低频建议，仅在启动与手动刷新时拉取，避免触发限流。")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("提醒")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+
+                    settingsCard {
+                        settingsRow(
+                            title: "额度提醒",
+                            subtitle: "当任一额度窗口低于 \(Int(appState.preferences.lowThresholdPercent))% 时发送系统通知。"
+                        ) {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.lowQuotaNotificationsEnabled },
+                                    set: { appState.updateLowQuotaNotificationsEnabled($0) }
+                                ),
+                                options: [
+                                    (false, "关闭"),
+                                    (true, "开启")
+                                ]
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+        }
+    }
+
+    private var menuBarQuotaPicker: some View {
+        Menu {
+            Button {
+                appState.updateMenuBarQuotaDisplay(.off)
+            } label: {
+                menuSelectionLabel("关闭", selected: appState.preferences.menuBarQuotaDisplay == .off)
+            }
+
+            Button {
+                appState.updateMenuBarQuotaDisplay(.tightest)
+            } label: {
+                menuSelectionLabel("最低额度", selected: appState.preferences.menuBarQuotaDisplay == .tightest)
+            }
+
+            let selectableAccounts = appState.preferences.accounts
+                .filter(\.isEnabled)
+                .sorted { lhs, rhs in
+                    if lhs.provider == rhs.provider {
+                        return lhs.sortOrder < rhs.sortOrder
+                    }
+                    let leftIdx = ProviderID.allCases.firstIndex(of: lhs.provider) ?? 0
+                    let rightIdx = ProviderID.allCases.firstIndex(of: rhs.provider) ?? 0
+                    return leftIdx < rightIdx
+                }
+
+            if !selectableAccounts.isEmpty {
+                Divider()
+                ForEach(selectableAccounts) { account in
+                    let isSelected = appState.preferences.menuBarQuotaDisplay == .account(account.id)
+                    let alias = account.alias.isEmpty ? "默认" : account.alias
+                    Button {
+                        appState.updateMenuBarQuotaDisplay(.account(account.id))
+                    } label: {
+                        menuSelectionLabel("\(account.provider.displayName) · \(alias)", selected: isSelected)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(menuBarQuotaDisplayLabel)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(controlTrackColor)
+            )
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func menuSelectionLabel(_ title: String, selected: Bool) -> some View {
+        if selected {
+            Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
+        }
+    }
+
+    private var menuBarQuotaDisplayLabel: String {
+        switch appState.preferences.menuBarQuotaDisplay {
+        case .off:
+            return "关闭"
+        case .tightest:
+            return "最低额度"
+        case .account(let id):
+            if let account = appState.preferences.accounts.first(where: { $0.id == id }) {
+                let alias = account.alias.isEmpty ? "默认" : account.alias
+                return "\(account.provider.displayName) · \(alias)"
+            }
+            return "关闭"
+        }
+    }
+
+    private func snappedLowThreshold(_ raw: Double) -> Double {
+        Self.lowThresholdOptions.min(by: { abs($0 - raw) < abs($1 - raw) }) ?? 15
+    }
+
+    // MARK: - Accounts Tab
+
     private var accountsTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -79,11 +379,11 @@ struct SettingsView: View {
                         .filter { $0.provider == provider }
                         .sorted { $0.sortOrder < $1.sortOrder }
 
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
                             ProviderIconView(provider: provider, size: 14)
                             Text(provider.displayName)
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(.primary)
                             Spacer()
                             Button {
@@ -97,45 +397,35 @@ struct SettingsView: View {
                         }
                         .padding(.horizontal, 4)
 
-                        VStack(spacing: 0) {
+                        settingsCard {
                             ForEach(Array(providerAccounts.enumerated()), id: \.element.id) { index, account in
                                 if index > 0 {
-                                    Divider()
-                                        .padding(.leading, 44)
+                                    rowDivider
                                 }
                                 accountRow(account)
 
                                 if let login = appState.activeBrowserLogin, login.accountID == account.id {
-                                    Divider()
-                                        .padding(.leading, 12)
+                                    rowDivider
                                     browserLoginCard(login, account: account)
                                 }
                             }
                         }
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(cardFillColor)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(cardBorderColor, lineWidth: 0.5)
-                        )
                     }
                 }
 
                 Text("每个厂商默认自动只读本机 CLI 登录作为第 1 个账号；点击对应厂商右上角「+ 添加」可接入更多独立目录、Keychain 槽位或 claude-swap 账号。")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
             }
-            .padding(18)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
         }
     }
 
     private func accountRow(_ account: AccountIdentity) -> some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 12) {
             Toggle("", isOn: bindingForEnabled(account.id))
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -161,70 +451,220 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+
+                if let detail = accountStatusDetail(for: account) {
+                    Text(detail.text)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(detail.color)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(0)
 
-            HStack(spacing: 6) {
-                if shouldShowBrowserLoginButton(for: account) {
-                    let isLoggingIn = appState.activeBrowserLogin?.accountID == account.id
-                        && appState.activeBrowserLogin?.isInProgress == true
-                    Button(isLoggingIn ? "登录中…" : "浏览器登录") {
-                        verificationCode = ""
-                        copiedLoginURL = false
-                        appState.startBrowserLogin(for: account)
+            accountActions(for: account)
+                .fixedSize(horizontal: true, vertical: true)
+                .layoutPriority(1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+    }
+
+    private enum PrimaryAccountAction {
+        case browserLogin
+        case retry(isLoading: Bool)
+        case none
+    }
+
+    private func primaryAccountAction(for account: AccountIdentity) -> PrimaryAccountAction {
+        guard account.isEnabled else { return .none }
+        guard let snap = appState.snapshot(for: account.id) else {
+            return appState.canStartBrowserLogin(for: account) && account.source != .systemDefault
+                ? .browserLogin
+                : .none
+        }
+        switch snap.state {
+        case .unconfigured, .authExpired:
+            return appState.canStartBrowserLogin(for: account) ? .browserLogin : .none
+        case .error, .rateLimited:
+            return .retry(isLoading: false)
+        case .loading(cached: .some):
+            return .retry(isLoading: true)
+        case .loaded, .idle, .loading(cached: nil):
+            return .none
+        }
+    }
+
+    @ViewBuilder
+    private func accountActions(for account: AccountIdentity) -> some View {
+        let primary = primaryAccountAction(for: account)
+        let isLoggingIn = appState.activeBrowserLogin?.accountID == account.id
+            && appState.activeBrowserLogin?.isInProgress == true
+        let canLogin = appState.canStartBrowserLogin(for: account)
+        let hasLoginCmd = account.source != .systemDefault && appState.loginCommand(for: account) != nil
+
+        HStack(spacing: 6) {
+            switch primary {
+            case .browserLogin:
+                Button(isLoggingIn ? "登录中…" : "浏览器登录") {
+                    verificationCode = ""
+                    copiedLoginURL = false
+                    appState.startBrowserLogin(for: account)
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isLoggingIn)
+                .help("使用系统默认浏览器完成登录授权")
+
+                if hasLoginCmd {
+                    Button {
+                        copyLoginCommand(for: account)
+                    } label: {
+                        Image(systemName: copiedAccountID == account.id ? "checkmark" : "terminal")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(copiedAccountID == account.id ? .green : .secondary)
+                            .frame(width: 24, height: 24)
                     }
-                    .font(.system(size: 11, weight: .medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isLoggingIn)
-                    .help("使用系统默认浏览器完成登录授权")
+                    .buttonStyle(.plain)
+                    .help("复制 CLI 登录命令（可用于 Ghostty / iTerm 等任意终端）")
                 }
 
                 if account.source != .systemDefault {
-                    if appState.loginCommand(for: account) != nil {
-                        Button {
-                            copyLoginCommand(for: account)
-                        } label: {
-                            Image(systemName: copiedAccountID == account.id ? "checkmark" : "terminal")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(copiedAccountID == account.id ? .green : .secondary)
-                                .frame(width: 22, height: 22)
-                        }
-                        .buttonStyle(.plain)
-                        .help("复制 CLI 登录命令（可用于 Ghostty / iTerm 等任意终端）")
-                    }
-
                     Button(role: .destructive) {
                         appState.removeAccount(id: account.id)
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.plain)
                     .help("移除该账号")
                 }
+
+            case .retry(let isLoading):
+                Button(isLoading ? "刷新中…" : "重试") {
+                    Task { await appState.refreshAccount(id: account.id) }
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isLoading)
+                .help("仅重试刷新该账号额度")
+
+                if canLogin || hasLoginCmd || account.source != .systemDefault {
+                    accountOverflowMenu(
+                        for: account,
+                        includeRefresh: false,
+                        canLogin: canLogin,
+                        hasLoginCmd: hasLoginCmd,
+                        isLoggingIn: isLoggingIn
+                    )
+                }
+
+            case .none:
+                if account.isEnabled || canLogin || hasLoginCmd || account.source != .systemDefault {
+                    accountOverflowMenu(
+                        for: account,
+                        includeRefresh: account.isEnabled,
+                        canLogin: canLogin,
+                        hasLoginCmd: hasLoginCmd,
+                        isLoggingIn: isLoggingIn
+                    )
+                }
             }
-            .fixedSize(horizontal: true, vertical: true)
-            .layoutPriority(1)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
     }
 
-    private func shouldShowBrowserLoginButton(for account: AccountIdentity) -> Bool {
-        guard appState.canStartBrowserLogin(for: account) else { return false }
-        if account.source != .systemDefault {
-            return true
+    private func accountOverflowMenu(
+        for account: AccountIdentity,
+        includeRefresh: Bool,
+        canLogin: Bool,
+        hasLoginCmd: Bool,
+        isLoggingIn: Bool
+    ) -> some View {
+        Menu {
+            if includeRefresh {
+                Button("刷新额度") {
+                    Task { await appState.refreshAccount(id: account.id) }
+                }
+            }
+            if canLogin {
+                Button(isLoggingIn ? "登录中…" : "重新浏览器登录") {
+                    verificationCode = ""
+                    copiedLoginURL = false
+                    appState.startBrowserLogin(for: account)
+                }
+                .disabled(isLoggingIn)
+            }
+            if hasLoginCmd {
+                Button(copiedAccountID == account.id ? "已复制 CLI 登录命令" : "复制 CLI 登录命令") {
+                    copyLoginCommand(for: account)
+                }
+            }
+            if account.source != .systemDefault {
+                Divider()
+                Button("移除账号", role: .destructive) {
+                    appState.removeAccount(id: account.id)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
         }
-        guard let snap = appState.snapshot(for: account.id) else { return false }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 24, height: 24)
+        .help("更多操作")
+    }
+
+    private struct AccountStatusDetail {
+        let text: String
+        let color: Color
+    }
+
+    private func accountStatusDetail(for account: AccountIdentity) -> AccountStatusDetail? {
+        guard account.isEnabled, let snap = appState.snapshot(for: account.id) else {
+            return nil
+        }
+        let now = Date()
         switch snap.state {
-        case .unconfigured, .authExpired:
-            return true
-        default:
-            return false
+        case .error(let msg, .some(let payload)):
+            let age = QuotaFormatter.cacheAgeString(from: payload.fetchedAt, now: now)
+            return AccountStatusDetail(
+                text: "\(msg)（当前显示\(age)）",
+                color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+            )
+        case .error(let msg, nil):
+            return AccountStatusDetail(
+                text: msg,
+                color: TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+            )
+        case .authExpired(let msg, .some(let payload)):
+            let age = QuotaFormatter.cacheAgeString(from: payload.fetchedAt, now: now)
+            return AccountStatusDetail(
+                text: "\(msg)（当前显示\(age)）",
+                color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+            )
+        case .authExpired(let msg, nil):
+            return AccountStatusDetail(
+                text: msg,
+                color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+            )
+        case .rateLimited(let retryAt, let cached):
+            let wait = QuotaFormatter.resetCountdown(from: now, to: retryAt) ?? "稍后"
+            let suffix = cached.map { "，当前显示\(QuotaFormatter.cacheAgeString(from: $0.fetchedAt, now: now))" } ?? ""
+            return AccountStatusDetail(
+                text: "触发频率限制，建议 \(wait) 后重试\(suffix)",
+                color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+            )
+        case .loaded, .unconfigured, .idle, .loading:
+            return nil
         }
     }
 
@@ -293,9 +733,21 @@ struct SettingsView: View {
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
+                            .focused($isVerificationCodeFocused)
                             .onSubmit {
                                 submitCurrentCode()
                             }
+
+                        Button {
+                            pasteVerificationCodeFromClipboard()
+                        } label: {
+                            Image(systemName: "doc.on.clipboard")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .help("从剪贴板粘贴验证码")
 
                         Button("完成登录") {
                             submitCurrentCode()
@@ -326,8 +778,13 @@ struct SettingsView: View {
                         .textSelection(.enabled)
 
                     HStack(spacing: 8) {
-                        if appState.preferences.proxyURL.isEmpty,
-                           let detected = appState.detectedLocalProxy {
+                        let effectiveProxy = ProxyConfiguration.effectiveProxyURL(
+                            mode: appState.preferences.proxyMode,
+                            customProxyURL: appState.preferences.proxyURL,
+                            systemProxyResolver: { appState.detectedSystemProxy }
+                        )
+                        if let detected = appState.detectedLocalProxy,
+                           effectiveProxy != detected {
                             Button("使用本机代理（\(detected.replacingOccurrences(of: "http://", with: ""))）重试") {
                                 verificationCode = ""
                                 proxyDraft = detected
@@ -351,7 +808,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(
             colorScheme == .dark
@@ -421,6 +878,21 @@ struct SettingsView: View {
         }
     }
 
+    private func focusVerificationCodeFieldIfNeeded() {
+        guard appState.activeBrowserLogin?.isAwaitingCodeInput == true else { return }
+        DispatchQueue.main.async {
+            isVerificationCodeFocused = true
+        }
+    }
+
+    private func pasteVerificationCodeFromClipboard() {
+        guard let raw = NSPasteboard.general.string(forType: .string) else { return }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        verificationCode = trimmed
+        isVerificationCodeFocused = true
+    }
+
     private func submitCurrentCode() {
         let trimmed = verificationCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -439,6 +911,9 @@ struct SettingsView: View {
     }
 
     private func statusBadgeStyle(for account: AccountIdentity) -> (String, Color, Color) {
+        guard account.isEnabled else {
+            return ("已停用", .secondary, Color.secondary.opacity(0.12))
+        }
         guard let snap = appState.snapshot(for: account.id) else {
             return ("本机默认", .secondary, Color.secondary.opacity(0.12))
         }
@@ -454,219 +929,259 @@ struct SettingsView: View {
         case .rateLimited:
             let tint = TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
             return ("限流中", tint, tint.opacity(0.14))
-        case .error:
+        case .error(_, .some):
+            let tint = TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+            return ("刷新失败", tint, tint.opacity(0.14))
+        case .error(_, nil):
             let tint = TideTheme.fillColor(for: .low, colorScheme: colorScheme)
             return ("异常", tint, tint.opacity(0.14))
-        case .idle, .loading:
+        case .loading(cached: .some):
+            return ("刷新中", .secondary, Color.secondary.opacity(0.12))
+        case .idle, .loading(cached: nil):
             return ("检测中", .secondary, Color.secondary.opacity(0.12))
         }
+    }
+
+    // MARK: - Network & Privacy Tab
+
+    private var networkAndPrivacyTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("网络代理")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+
+                    settingsCard {
+                        settingsRow(
+                            title: "代理模式",
+                            subtitle: "同时作用于各厂商额度刷新与浏览器登录（含 agy 等 CLI 子进程）。"
+                        ) {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.proxyMode },
+                                    set: { newMode in
+                                        if newMode == .custom,
+                                           proxyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                           let detected = appState.detectedLocalProxy {
+                                            proxyDraft = detected
+                                            saveProxyDraft()
+                                        } else {
+                                            appState.updateProxyMode(newMode)
+                                        }
+                                    }
+                                ),
+                                options: [
+                                    (.system, "跟随系统"),
+                                    (.custom, "自定义"),
+                                    (.direct, "直连")
+                                ]
+                            )
+                        }
+
+                        rowDivider
+
+                        switch appState.preferences.proxyMode {
+                        case .system:
+                            HStack(alignment: .center, spacing: 10) {
+                                Text(systemProxyStatusText)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                if appState.detectedSystemProxy == nil,
+                                   let localProxy = appState.detectedLocalProxy {
+                                    Button("改用该代理") {
+                                        proxyDraft = localProxy
+                                        saveProxyDraft()
+                                    }
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+
+                        case .custom:
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    TextField("", text: $proxyDraft, prompt: Text("例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"))
+                                        .labelsHidden()
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .onSubmit {
+                                            saveProxyDraft()
+                                        }
+
+                                    if let detected = appState.detectedLocalProxy,
+                                       proxyDraft.trimmingCharacters(in: .whitespacesAndNewlines) != detected {
+                                        Button("填入检测值") {
+                                            proxyDraft = detected
+                                            saveProxyDraft()
+                                        }
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+
+                                    Button(proxySavedFeedback ? "已应用" : "应用") {
+                                        saveProxyDraft()
+                                    }
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                }
+
+                                Text(proxyHelperText)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 13)
+
+                        case .direct:
+                            Text("已忽略 macOS 系统代理与环境变量，强制直连各厂商接口。")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 12)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("凭证与隐私边界")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+
+                    settingsCard {
+                        settingsRow(
+                            title: "静默读取 Claude Code Keychain 凭证",
+                            subtitle: "默认关闭以避免触发 macOS 密码弹窗；开启后后台仍采用 fail-closed 无弹窗模式读取。"
+                        ) {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.allowClaudeKeychainRead },
+                                    set: { appState.updateClaudeKeychainConsent($0) }
+                                ),
+                                options: [
+                                    (false, "关闭"),
+                                    (true, "开启")
+                                ]
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
+        }
+    }
+
+    // MARK: - About Tab
+
+    private var aboutTab: some View {
+        VStack {
+            Spacer()
+            settingsCard {
+                AboutView(embeddedInSettings: true)
+                    .padding(.vertical, 8)
+            }
+            .frame(maxWidth: 420)
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+    }
+
+    // MARK: - Shared Card & Row Helpers
+
+    private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(cardFillColor)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(cardBorderColor, lineWidth: 0.75)
+        )
+    }
+
+    private func settingsRow<Control: View>(
+        title: String,
+        subtitle: String? = nil,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.primary)
+
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            control()
+                .fixedSize()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, subtitle == nil ? 9.5 : 11)
+        .frame(minHeight: 44)
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .opacity(colorScheme == .dark ? 0.55 : 0.65)
+    }
+
+    // MARK: - Palette
+
+    private var pageBackgroundColor: Color {
+        colorScheme == .dark
+            ? Color(nsColor: .windowBackgroundColor)
+            : Color(red: 0.96, green: 0.962, blue: 0.97)
+    }
+
+    private var headerBackgroundColor: Color {
+        colorScheme == .dark
+            ? Color(nsColor: .windowBackgroundColor)
+            : Color(red: 0.975, green: 0.977, blue: 0.982)
     }
 
     private var cardFillColor: Color {
         colorScheme == .dark
             ? Color.white.opacity(0.055)
-            : Color(nsColor: .controlBackgroundColor)
+            : Color.white
     }
 
     private var cardBorderColor: Color {
         colorScheme == .dark
             ? Color.white.opacity(0.10)
-            : Color.black.opacity(0.08)
+            : Color.black.opacity(0.075)
     }
 
-    private var generalTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("轮询与显示")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 4)
-
-                    VStack(spacing: 0) {
-                        HStack(alignment: .center, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("自动隐藏未配置的默认厂商")
-                                    .font(.system(size: 13, weight: .medium))
-                                Text("未订阅或未登录的默认厂商不占弹窗空间；手动添加账号与异常提醒始终保留。")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 8)
-                            Toggle("", isOn: Binding(
-                                get: { appState.preferences.hideUnconfiguredAccounts },
-                                set: { appState.updateHideUnconfiguredAccounts($0) }
-                            ))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-
-                        Divider().padding(.leading, 14)
-
-                        HStack(alignment: .center, spacing: 12) {
-                            Text("自动刷新间隔")
-                                .font(.system(size: 13, weight: .medium))
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { appState.preferences.refreshIntervalSeconds },
-                                set: { appState.updateRefreshInterval($0) }
-                            )) {
-                                Text("3 分钟").tag(180)
-                                Text("5 分钟（推荐）").tag(300)
-                                Text("10 分钟").tag(600)
-                                Text("15 分钟").tag(900)
-                            }
-                            .labelsHidden()
-                            .frame(width: 148)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-
-                        Divider().padding(.leading, 14)
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("低额度标红阈值")
-                                    .font(.system(size: 13, weight: .medium))
-                                Spacer()
-                                Text("\(Int(appState.preferences.lowThresholdPercent))%")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            Slider(
-                                value: Binding(
-                                    get: { appState.preferences.lowThresholdPercent },
-                                    set: { appState.updateLowThreshold($0) }
-                                ),
-                                in: 5...30,
-                                step: 1
-                            )
-                            Text("Antigravity 遵循官方低频建议，仅在启动与手动刷新时拉取，避免触发限流。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                    }
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(cardFillColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(cardBorderColor, lineWidth: 0.5)
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("网络代理")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 4)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            TextField("", text: $proxyDraft, prompt: Text("留空直连，或填入 http://127.0.0.1:7890"))
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
-                                .onSubmit {
-                                    saveProxyDraft()
-                                }
-
-                            if let detected = appState.detectedLocalProxy,
-                               proxyDraft.trimmingCharacters(in: .whitespacesAndNewlines) != detected {
-                                Button("填入检测值") {
-                                    proxyDraft = detected
-                                    saveProxyDraft()
-                                }
-                                .font(.system(size: 11, weight: .medium))
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-
-                            Button(proxySavedFeedback ? "已应用" : "应用") {
-                                saveProxyDraft()
-                            }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        }
-
-                        HStack(spacing: 6) {
-                            Text(proxyHelperText)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if !appState.preferences.proxyURL.isEmpty {
-                                Spacer()
-                                Button("恢复直连") {
-                                    proxyDraft = ""
-                                    saveProxyDraft()
-                                }
-                                .font(.system(size: 11))
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(cardFillColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(cardBorderColor, lineWidth: 0.5)
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("凭证与隐私边界")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 4)
-
-                    HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("允许静默读取 Claude Code 系统 Keychain 凭证")
-                                .font(.system(size: 13, weight: .medium))
-                            Text("默认关闭以避免触发 macOS 密码弹窗；开启后后台仍采用 fail-closed 无弹窗模式读取。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        Toggle("", isOn: Binding(
-                            get: { appState.preferences.allowClaudeKeychainRead },
-                            set: { appState.updateClaudeKeychainConsent($0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(cardFillColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(cardBorderColor, lineWidth: 0.5)
-                    )
-                }
-            }
-            .padding(18)
-        }
+    private var controlTrackColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.085)
+            : Color.black.opacity(0.05)
     }
+
+    // MARK: - Helpers
 
     private func bindingForEnabled(_ id: UUID) -> Binding<Bool> {
         Binding(
@@ -680,6 +1195,16 @@ struct SettingsView: View {
             get: { appState.preferences.accounts.first(where: { $0.id == id })?.alias ?? "" },
             set: { appState.renameAccount(id: id, alias: $0) }
         )
+    }
+
+    private var systemProxyStatusText: String {
+        if let system = appState.detectedSystemProxy {
+            return "当前已自动跟随 macOS 系统代理：\(system)"
+        }
+        if let local = appState.detectedLocalProxy {
+            return "当前未开启 macOS 系统代理；检测到本机代理端口 \(local)（如 TUN 模式下遇到 EOF 中断可改用该代理）。"
+        }
+        return "当前未开启 macOS 系统代理，将直连各厂商接口。"
     }
 
     private var proxyHelperText: String {
@@ -724,6 +1249,69 @@ struct SettingsView: View {
         }
     }
 }
+
+// MARK: - Segmented Pill Control
+
+private struct SettingsSegmentedPill<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [(value: Value, label: String)]
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                let isSelected = selection == option.value
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        selection = option.value
+                    }
+                } label: {
+                    Text(option.label)
+                        .font(.system(size: 12, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .monospacedDigit()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selectedFill(isSelected: isSelected))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(selectedBorder(isSelected: isSelected), lineWidth: 0.5)
+                                )
+                                .shadow(
+                                    color: isSelected
+                                        ? Color.black.opacity(colorScheme == .dark ? 0.28 : 0.08)
+                                        : .clear,
+                                    radius: 2,
+                                    y: 1
+                                )
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2.5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(colorScheme == .dark ? Color.white.opacity(0.085) : Color.black.opacity(0.048))
+        )
+    }
+
+    private func selectedFill(isSelected: Bool) -> Color {
+        guard isSelected else { return .clear }
+        return colorScheme == .dark ? Color.white.opacity(0.18) : Color.white
+    }
+
+    private func selectedBorder(isSelected: Bool) -> Color {
+        guard isSelected else { return .clear }
+        return colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06)
+    }
+}
+
+// MARK: - Add Account Sheet
 
 private struct AddAccountSheet: View {
     enum Mode: String, CaseIterable, Identifiable {

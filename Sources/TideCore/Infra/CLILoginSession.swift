@@ -87,9 +87,11 @@ public struct CLILoginCommandSpec: Equatable, Sendable {
 
     public static func resolve(
         for account: AccountIdentity,
+        proxyMode: ProxyMode = .custom,
         proxyURL: String? = nil,
         fileAccess: FileAccessing = LocalFileAccessor(),
-        environment: EnvironmentReading = ProcessEnvironmentReader()
+        environment: EnvironmentReading = ProcessEnvironmentReader(),
+        systemProxyResolver: () -> String? = ProxyConfiguration.systemProxyURL
     ) -> CLILoginCommandSpec? {
         let isolatedPath: String?
         switch account.source {
@@ -102,7 +104,11 @@ public struct CLILoginCommandSpec: Equatable, Sendable {
         }
 
         let workDir = isolatedPath ?? FileManager.default.temporaryDirectory.path
-        let proxyEnv = ProxyConfiguration.environmentOverrides(for: proxyURL)
+        let proxyEnv = ProxyConfiguration.environmentOverrides(
+            mode: proxyMode,
+            customProxyURL: proxyURL,
+            systemProxyResolver: systemProxyResolver
+        )
 
         switch account.provider {
         case .antigravity:
@@ -489,7 +495,7 @@ public final class CLILoginSession: @unchecked Sendable {
         } else if lower.contains("address already in use") || lower.contains("1455") {
             summary = "本地回调端口 1455 被占用，请关闭其他正在登录的 Codex 进程后重试。"
         } else if lower.contains("eof") || lower.contains("timeout") || lower.contains("timed out") || lower.contains("connection") || lower.contains("tls") {
-            summary = "登录网络连接中断，可在下方或「通用与安全」中配置代理（如 http://127.0.0.1:7890）后重试。"
+            summary = "登录网络连接中断，可在下方或「网络与隐私」中配置代理（如 http://127.0.0.1:7890）后重试。"
         } else {
             summary = "登录未完成（exit \(exitCode)），请重试。"
         }

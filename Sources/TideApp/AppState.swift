@@ -24,6 +24,19 @@ struct ActiveBrowserLogin: Equatable {
             return false
         }
     }
+
+    var isAwaitingCodeInput: Bool {
+        if case .awaitingBrowser(_, let acceptsCode, _) = phase {
+            return acceptsCode
+        }
+        return false
+    }
+}
+
+struct SettingsPresentationRequest: Equatable {
+    let id = UUID()
+    let tab: SettingsTab
+    let focusVerificationCode: Bool
 }
 
 @MainActor
@@ -34,10 +47,13 @@ final class TideAppState {
     var isRefreshing: Bool = false
     var lastUpdated: Date?
     var activeBrowserLogin: ActiveBrowserLogin?
+    var settingsPresentationRequest: SettingsPresentationRequest?
+    var detectedSystemProxy: String?
     var detectedLocalProxy: String?
 
     private let store: AccountStore
     private let keychain: KeychainAccessing
+    private let lowQuotaNotifier = LowQuotaNotifier()
     private var coordinator: QuotaRefreshCoordinator
     private var pollingTask: Task<Void, Never>?
     private var activeLoginSession: CLILoginSession?
@@ -85,6 +101,16 @@ final class TideAppState {
         }
     }
 
+    var menuBarQuotaBadge: MenuBarQuotaBadge? {
+        MenuBarQuotaResolver.resolve(
+            display: preferences.menuBarQuotaDisplay,
+            snapshots: snapshots,
+            displayMode: preferences.quotaDisplayMode,
+            lowThresholdPercent: preferences.lowThresholdPercent,
+            hideUnconfiguredAccounts: preferences.hideUnconfiguredAccounts
+        )
+    }
+
     func snapshot(for accountID: UUID) -> AccountSnapshot? {
         snapshots.first(where: { $0.accountID == accountID })
     }
@@ -94,18 +120,25 @@ final class TideAppState {
         return ProfileLoginCommand.command(
             for: account,
             agyPath: agyPath,
+            proxyMode: preferences.proxyMode,
             proxyURL: preferences.proxyURL
         )
     }
 
     func canStartBrowserLogin(for account: AccountIdentity) -> Bool {
-        CLILoginCommandSpec.resolve(for: account, proxyURL: preferences.proxyURL) != nil
+        CLILoginCommandSpec.resolve(
+            for: account,
+            proxyMode: preferences.proxyMode,
+            proxyURL: preferences.proxyURL
+        ) != nil
     }
 
     func refreshDetectedLocalProxy() {
         Task.detached(priority: .utility) {
-            let detected = ProxyConfiguration.detectLocalProxyURL()
+            let system = ProxyConfiguration.systemProxyURL()
+            let detected = system ?? ProxyConfiguration.detectLocalProxyURL()
             await MainActor.run { [weak self] in
+                self?.detectedSystemProxy = system
                 self?.detectedLocalProxy = detected
             }
         }
@@ -115,7 +148,11 @@ final class TideAppState {
         cancelBrowserLogin()
         refreshDetectedLocalProxy()
 
-        guard let spec = CLILoginCommandSpec.resolve(for: account, proxyURL: preferences.proxyURL) else {
+        guard let spec = CLILoginCommandSpec.resolve(
+            for: account,
+            proxyMode: preferences.proxyMode,
+            proxyURL: preferences.proxyURL
+        ) else {
             activeBrowserLogin = ActiveBrowserLogin(
                 accountID: account.id,
                 provider: account.provider,
@@ -181,6 +218,13 @@ final class TideAppState {
         activeBrowserLogin = nil
     }
 
+    func requestSettingsFocus(tab: SettingsTab, focusVerificationCode: Bool = false) {
+        settingsPresentationRequest = SettingsPresentationRequest(
+            tab: tab,
+            focusVerificationCode: focusVerificationCode
+        )
+    }
+
     func bootstrapIfNeeded() async {
         guard !demoMode, !hasBootstrapped else { return }
         hasBootstrapped = true
@@ -190,6 +234,7 @@ final class TideAppState {
         coordinator = QuotaRefreshCoordinator(
             registry: ProviderRegistry.live(
                 allowClaudeKeychainRead: loaded.allowClaudeKeychainRead,
+                proxyMode: loaded.proxyMode,
                 proxyURL: loaded.proxyURL
             )
         )
@@ -200,6 +245,14 @@ final class TideAppState {
     }
 
     func refreshNow(manual: Bool) async {
+        await performRefresh(targetAccountIDs: nil, manual: manual)
+    }
+
+    func refreshAccount(id: UUID) async {
+        await performRefresh(targetAccountIDs: [id], manual: true)
+    }
+
+    private func performRefresh(targetAccountIDs: Set<UUID>?, manual: Bool) async {
         guard !demoMode else {
             lastUpdated = Date()
             return
@@ -214,6 +267,7 @@ final class TideAppState {
         let accountsToRefresh = preferences.accounts
         let updated = await coordinator.refresh(
             accounts: accountsToRefresh,
+            targetAccountIDs: targetAccountIDs,
             manual: manual,
             onUpdate: { [weak self] singleSnapshot in
                 await MainActor.run {
@@ -222,12 +276,17 @@ final class TideAppState {
             }
         )
         snapshots = updated
-        if updated.contains(where: { snapshot in
-            if case .loading = snapshot.state { return false }
-            if case .idle = snapshot.state { return false }
-            return true
-        }) {
-            lastUpdated = Date()
+        evaluateLowQuotaNotifications()
+        if let latestFreshFetch = updated.compactMap({ snapshot -> Date? in
+            if case .loaded(let payload) = snapshot.state {
+                return payload.fetchedAt
+            }
+            return nil
+        }).max() {
+            lastUpdated = latestFreshFetch
+        } else if lastUpdated == nil,
+                  let latestCachedFetch = updated.compactMap({ $0.state.activePayload?.fetchedAt }).max() {
+            lastUpdated = latestCachedFetch
         }
     }
 
@@ -237,9 +296,20 @@ final class TideAppState {
         } else {
             snapshots.append(updated)
         }
-        if case .loaded = updated.state {
-            lastUpdated = Date()
+        if case .loaded(let payload) = updated.state {
+            lastUpdated = payload.fetchedAt
+            evaluateLowQuotaNotifications()
         }
+    }
+
+    private func evaluateLowQuotaNotifications() {
+        guard !demoMode else { return }
+        lowQuotaNotifier.evaluate(
+            snapshots: snapshots,
+            lowThresholdPercent: preferences.lowThresholdPercent,
+            displayMode: preferences.quotaDisplayMode,
+            enabled: preferences.lowQuotaNotificationsEnabled
+        )
     }
 
     func selectAccount(provider: ProviderID, id: UUID) {
@@ -286,6 +356,9 @@ final class TideAppState {
             try? keychain.deleteAppOwnedSecret(service: service, account: slotID)
         }
         preferences.accounts.removeAll { $0.id == id }
+        if case .account(let watchedID) = preferences.menuBarQuotaDisplay, watchedID == id {
+            preferences.menuBarQuotaDisplay = .off
+        }
         persistPreferences()
         Task { await refreshNow(manual: true) }
     }
@@ -317,11 +390,42 @@ final class TideAppState {
     func updateLowThreshold(_ value: Double) {
         preferences.lowThresholdPercent = value
         persistPreferences()
+        evaluateLowQuotaNotifications()
     }
 
     func updateHideUnconfiguredAccounts(_ hide: Bool) {
         preferences.hideUnconfiguredAccounts = hide
         persistPreferences()
+    }
+
+    func updateMultiAccountLayout(_ style: MultiAccountLayoutStyle) {
+        preferences.multiAccountLayout = style
+        persistPreferences()
+    }
+
+    func updateMenuBarQuotaDisplay(_ display: MenuBarQuotaDisplay) {
+        preferences.menuBarQuotaDisplay = display
+        persistPreferences()
+    }
+
+    func updateQuotaDisplayMode(_ mode: QuotaDisplayMode) {
+        preferences.quotaDisplayMode = mode
+        persistPreferences()
+    }
+
+    func updateAutoRefreshEnabled(_ enabled: Bool) {
+        preferences.autoRefreshEnabled = enabled
+        persistPreferences()
+        restartPollingLoop()
+    }
+
+    func updateLowQuotaNotificationsEnabled(_ enabled: Bool) {
+        preferences.lowQuotaNotificationsEnabled = enabled
+        persistPreferences()
+        if enabled {
+            lowQuotaNotifier.requestAuthorizationIfNeeded()
+        }
+        evaluateLowQuotaNotifications()
     }
 
     func updateRefreshInterval(_ seconds: Int) {
@@ -337,10 +441,20 @@ final class TideAppState {
         Task { await refreshNow(manual: true) }
     }
 
+    func updateProxyMode(_ mode: ProxyMode) {
+        preferences.proxyMode = mode
+        rebuildCoordinator()
+        persistPreferences()
+        Task { await refreshNow(manual: true) }
+    }
+
     func updateProxyURL(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = ProxyConfiguration.normalizedURLString(trimmed) ?? ""
         preferences.proxyURL = normalized
+        if !normalized.isEmpty {
+            preferences.proxyMode = .custom
+        }
         rebuildCoordinator()
         persistPreferences()
         Task { await refreshNow(manual: true) }
@@ -349,6 +463,7 @@ final class TideAppState {
     func applyProxyAndRetryLogin(proxyURL: String, account: AccountIdentity) {
         let normalized = ProxyConfiguration.normalizedURLString(proxyURL) ?? ""
         preferences.proxyURL = normalized
+        preferences.proxyMode = normalized.isEmpty ? .system : .custom
         rebuildCoordinator()
         persistPreferences()
         startBrowserLogin(for: account)
@@ -358,8 +473,10 @@ final class TideAppState {
         coordinator = QuotaRefreshCoordinator(
             registry: ProviderRegistry.live(
                 allowClaudeKeychainRead: preferences.allowClaudeKeychainRead,
+                proxyMode: preferences.proxyMode,
                 proxyURL: preferences.proxyURL
-            )
+            ),
+            initialSnapshots: snapshots
         )
     }
 
@@ -370,7 +487,8 @@ final class TideAppState {
 
     private func restartPollingLoop() {
         pollingTask?.cancel()
-        guard !demoMode else { return }
+        pollingTask = nil
+        guard !demoMode, preferences.autoRefreshEnabled else { return }
         let interval = max(60, preferences.refreshIntervalSeconds)
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {

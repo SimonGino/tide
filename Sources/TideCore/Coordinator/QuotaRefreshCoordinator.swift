@@ -4,9 +4,22 @@ public struct RefreshPolicy: Sendable {
     /// Minimum interval between automatic background refreshes for `agy usage --json`
     /// (follows Google Antigravity polling guidance to avoid rate limits).
     public var antigravityAutoInterval: TimeInterval
+    /// Bounded exponential backoff intervals for automatic retry after transient `.error` failures
+    /// so a single network glitch does not lock an account into stale/error state for 30 minutes.
+    public var transientErrorBackoffIntervals: [TimeInterval]
 
-    public init(antigravityAutoInterval: TimeInterval = 30 * 60) {
+    public init(
+        antigravityAutoInterval: TimeInterval = 30 * 60,
+        transientErrorBackoffIntervals: [TimeInterval] = [120, 300, 900]
+    ) {
         self.antigravityAutoInterval = antigravityAutoInterval
+        self.transientErrorBackoffIntervals = transientErrorBackoffIntervals
+    }
+
+    func backoffDuration(forFailureCount count: Int) -> TimeInterval {
+        guard !transientErrorBackoffIntervals.isEmpty else { return 120 }
+        let idx = min(max(count - 1, 0), transientErrorBackoffIntervals.count - 1)
+        return transientErrorBackoffIntervals[idx]
     }
 }
 
@@ -18,16 +31,21 @@ public actor QuotaRefreshCoordinator {
     private var snapshotsByAccount: [UUID: AccountSnapshot] = [:]
     private var lastAutoFetchByAccount: [UUID: Date] = [:]
     private var retryNotBeforeByAccount: [UUID: Date] = [:]
+    private var transientFailureCountByAccount: [UUID: Int] = [:]
     private var inFlightAccountIDs: Set<UUID> = []
 
     public init(
         registry: ProviderRegistry,
         clock: ClockProviding = SystemClock(),
-        policy: RefreshPolicy = RefreshPolicy()
+        policy: RefreshPolicy = RefreshPolicy(),
+        initialSnapshots: [AccountSnapshot] = []
     ) {
         self.registry = registry
         self.clock = clock
         self.policy = policy
+        for snap in initialSnapshots {
+            self.snapshotsByAccount[snap.accountID] = snap
+        }
     }
 
     public func currentSnapshots(for accounts: [AccountIdentity]) -> [AccountSnapshot] {
@@ -48,8 +66,10 @@ public actor QuotaRefreshCoordinator {
 
     /// Refreshes eligible accounts concurrently with per-account deduplication and streaming updates.
     /// Fast providers emit immediately via `onUpdate` without waiting for slower providers (e.g. `agy`).
+    /// Pass `targetAccountIDs` to retry or refresh only a specific subset of enabled accounts.
     public func refresh(
         accounts: [AccountIdentity],
+        targetAccountIDs: Set<UUID>? = nil,
         manual: Bool,
         onUpdate: (@Sendable (AccountSnapshot) async -> Void)? = nil
     ) async -> [AccountSnapshot] {
@@ -58,6 +78,9 @@ public actor QuotaRefreshCoordinator {
         var toFetch: [AccountIdentity] = []
 
         for account in enabled {
+            if let targetAccountIDs, !targetAccountIDs.contains(account.id) {
+                continue
+            }
             if inFlightAccountIDs.contains(account.id) {
                 continue
             }
@@ -65,7 +88,13 @@ public actor QuotaRefreshCoordinator {
                 if let retryAt = retryNotBeforeByAccount[account.id], retryAt > now {
                     continue
                 }
+                let isRecoveringFromError: Bool = if case .error = snapshotsByAccount[account.id]?.state {
+                    true
+                } else {
+                    false
+                }
                 if account.provider == .antigravity,
+                   !isRecoveringFromError,
                    let lastFetch = lastAutoFetchByAccount[account.id],
                    now.timeIntervalSince(lastFetch) < policy.antigravityAutoInterval {
                     continue
@@ -130,13 +159,26 @@ public actor QuotaRefreshCoordinator {
             fresh.state
         }
 
-        if case .rateLimited(let retryAt, _) = mergedState {
-            retryNotBeforeByAccount[fresh.accountID] = retryAt ?? finishedAt.addingTimeInterval(180)
-        } else if case .loaded = mergedState {
+        switch mergedState {
+        case .loaded:
             retryNotBeforeByAccount.removeValue(forKey: fresh.accountID)
+            transientFailureCountByAccount.removeValue(forKey: fresh.accountID)
+            lastAutoFetchByAccount[fresh.accountID] = finishedAt
+        case .rateLimited(let retryAt, _):
+            retryNotBeforeByAccount[fresh.accountID] = retryAt ?? finishedAt.addingTimeInterval(180)
+            transientFailureCountByAccount.removeValue(forKey: fresh.accountID)
+            lastAutoFetchByAccount[fresh.accountID] = finishedAt
+        case .error:
+            let nextCount = (transientFailureCountByAccount[fresh.accountID] ?? 0) + 1
+            transientFailureCountByAccount[fresh.accountID] = nextCount
+            let backoff = policy.backoffDuration(forFailureCount: nextCount)
+            retryNotBeforeByAccount[fresh.accountID] = finishedAt.addingTimeInterval(backoff)
+        case .unconfigured, .authExpired, .idle, .loading:
+            retryNotBeforeByAccount.removeValue(forKey: fresh.accountID)
+            transientFailureCountByAccount.removeValue(forKey: fresh.accountID)
+            lastAutoFetchByAccount[fresh.accountID] = finishedAt
         }
 
-        lastAutoFetchByAccount[fresh.accountID] = finishedAt
         let merged = AccountSnapshot(
             accountID: fresh.accountID,
             provider: fresh.provider,

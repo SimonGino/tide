@@ -181,4 +181,134 @@ struct CoordinatorTests {
         #expect(slowAgy.calls == 1)
         #expect(collector.loadedOrder.first == .codex)
     }
+
+    @Test("Antigravity transient error uses bounded short backoff instead of 30m lock and self-heals")
+    func antigravityTransientErrorBackoffAndSelfHeal() async {
+        let t0 = Date(timeIntervalSince1970: 1_797_220_000)
+        let clock = MutableClock(t0)
+        let payload1 = QuotaPayload(
+            planBadge: "AI Ultra",
+            windows: [QuotaWindow(id: "g5", label: "Gemini · 5h", remainingPercent: 63)],
+            fetchedAt: t0
+        )
+        let payload2 = QuotaPayload(
+            planBadge: "AI Ultra",
+            windows: [QuotaWindow(id: "g5", label: "Gemini · 5h", remainingPercent: 61)],
+            fetchedAt: t0.addingTimeInterval(600)
+        )
+        let adapter = ScriptedAdapter(
+            providerID: .antigravity,
+            responses: [
+                .loaded(payload1),
+                .error(message: "Antigravity 网络连接中断（EOF），请重试", cached: nil),
+                .error(message: "Antigravity 网络连接中断（EOF），请重试", cached: nil),
+                .loaded(payload2)
+            ]
+        )
+        let coordinator = QuotaRefreshCoordinator(
+            registry: ProviderRegistry(adapters: [adapter]),
+            clock: clock,
+            policy: RefreshPolicy(
+                antigravityAutoInterval: 1800,
+                transientErrorBackoffIntervals: [120, 300, 900]
+            )
+        )
+        let account = AccountIdentity(provider: .antigravity, alias: "备用", source: .isolatedProfile(path: "/tmp/agy-alt"))
+
+        // Initial load succeeds
+        let r1 = await coordinator.refresh(accounts: [account], manual: true)
+        #expect(r1.first?.tightestPercent == 63)
+        #expect(adapter.callCount == 1)
+
+        // Manual refresh 1m later hits transient EOF -> preserves cached payload
+        clock.current = t0.addingTimeInterval(60)
+        let r2 = await coordinator.refresh(accounts: [account], manual: true)
+        #expect(r2.first?.state.isStale == true)
+        #expect(r2.first?.tightestPercent == 63)
+        #expect(adapter.callCount == 2)
+
+        // Auto poll 1m after failure (before 120s backoff) is skipped
+        clock.current = t0.addingTimeInterval(120)
+        _ = await coordinator.refresh(accounts: [account], manual: false)
+        #expect(adapter.callCount == 2)
+
+        // Auto poll 2m after failure (>= 120s backoff, well under 30m) retries! Fails again -> 300s backoff.
+        clock.current = t0.addingTimeInterval(180)
+        let r3 = await coordinator.refresh(accounts: [account], manual: false)
+        #expect(adapter.callCount == 3)
+        #expect(r3.first?.state.isStale == true)
+        #expect(r3.first?.tightestPercent == 63)
+
+        // Auto poll 3m after 2nd failure (before 300s backoff) is skipped
+        clock.current = t0.addingTimeInterval(360)
+        _ = await coordinator.refresh(accounts: [account], manual: false)
+        #expect(adapter.callCount == 3)
+
+        // Auto poll 5m after 2nd failure (>= 300s backoff) retries and self-heals!
+        clock.current = t0.addingTimeInterval(480)
+        let r4 = await coordinator.refresh(accounts: [account], manual: false)
+        #expect(adapter.callCount == 4)
+        #expect(r4.first?.state.isStale == false)
+        #expect(r4.first?.tightestPercent == 61)
+
+        // After recovery, normal 30m Antigravity auto interval applies again
+        clock.current = t0.addingTimeInterval(480 + 600)
+        _ = await coordinator.refresh(accounts: [account], manual: false)
+        #expect(adapter.callCount == 4)
+    }
+
+    @Test("Targeted account refresh only fetches selected account and initialSnapshots preserves cache")
+    func targetedRefreshAndInitialSnapshots() async {
+        let t0 = Date(timeIntervalSince1970: 1_797_220_000)
+        let clock = MutableClock(t0)
+        let accClaude = AccountIdentity(provider: .claude, alias: "主力", source: .systemDefault)
+        let accAgy = AccountIdentity(provider: .antigravity, alias: "备用", source: .isolatedProfile(path: "/tmp/agy-alt"))
+
+        let cachedAgy = AccountSnapshot(
+            accountID: accAgy.id,
+            provider: .antigravity,
+            alias: accAgy.alias,
+            source: accAgy.source,
+            state: .loaded(QuotaPayload(
+                planBadge: nil,
+                windows: [QuotaWindow(id: "g5", label: "Gemini · 5h", remainingPercent: 72)],
+                fetchedAt: t0
+            ))
+        )
+        let cachedClaude = AccountSnapshot(
+            accountID: accClaude.id,
+            provider: .claude,
+            alias: accClaude.alias,
+            source: accClaude.source,
+            state: .loaded(QuotaPayload(
+                planBadge: "Max",
+                windows: [QuotaWindow(id: "5h", label: "5h", remainingPercent: 85)],
+                fetchedAt: t0
+            ))
+        )
+
+        let claudeAdapter = ScriptedAdapter(providerID: .claude, responses: [.loaded(cachedClaude.state.activePayload!)])
+        let agyAdapter = ScriptedAdapter(
+            providerID: .antigravity,
+            responses: [.error(message: "Antigravity 请求超时，请重试", cached: nil)]
+        )
+        let coordinator = QuotaRefreshCoordinator(
+            registry: ProviderRegistry(adapters: [claudeAdapter, agyAdapter]),
+            clock: clock,
+            initialSnapshots: [cachedClaude, cachedAgy]
+        )
+
+        let result = await coordinator.refresh(
+            accounts: [accClaude, accAgy],
+            targetAccountIDs: [accAgy.id],
+            manual: true
+        )
+        #expect(claudeAdapter.callCount == 0)
+        #expect(agyAdapter.callCount == 1)
+        let agySnap = result.first(where: { $0.accountID == accAgy.id })
+        let claudeSnap = result.first(where: { $0.accountID == accClaude.id })
+        #expect(agySnap?.state.isStale == true)
+        #expect(agySnap?.tightestPercent == 72)
+        #expect(claudeSnap?.tightestPercent == 85)
+    }
 }

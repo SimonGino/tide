@@ -3,10 +3,11 @@ import SwiftUI
 import TideCore
 
 @MainActor
-final class TideAppDelegate: NSObject, NSApplicationDelegate {
+final class TideAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var appState: TideAppState?
     private var menuBarController: MenuBarPanelController?
     private var settingsWindow: NSWindow?
+    private var aboutWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -16,8 +17,24 @@ final class TideAppDelegate: NSObject, NSApplicationDelegate {
 
         self.menuBarController = MenuBarPanelController(
             appState: state,
+            onBeforeOpenPopover: { [weak self] in
+                self?.prepareForPopoverOpen()
+            },
+            onAfterClosePopover: { [weak self] in
+                self?.syncActivationPolicy()
+            },
+            onResumeBrowserLogin: { [weak self] in
+                self?.openSettingsWindow(tab: .accounts, focusVerificationCode: true)
+            },
             onOpenSettings: { [weak self] in
-                self?.openSettingsWindow()
+                let focusLogin = state.activeBrowserLogin?.isInProgress == true
+                self?.openSettingsWindow(
+                    tab: focusLogin ? .accounts : nil,
+                    focusVerificationCode: focusLogin
+                )
+            },
+            onOpenAbout: { [weak self] in
+                self?.openAboutWindow()
             },
             onQuit: {
                 NSApp.terminate(nil)
@@ -25,27 +42,137 @@ final class TideAppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    private func openSettingsWindow() {
-        guard let appState else { return }
-        if let existing = settingsWindow {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let settingsWindow, settingsWindow.isVisible || settingsWindow.isMiniaturized {
+            let focusLogin = appState?.activeBrowserLogin?.isInProgress == true
+            openSettingsWindow(
+                tab: focusLogin ? .accounts : nil,
+                focusVerificationCode: focusLogin
+            )
+            return false
+        }
+        if let aboutWindow, aboutWindow.isVisible || aboutWindow.isMiniaturized {
+            openAboutWindow()
+            return false
+        }
+        return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.syncActivationPolicy()
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              window === settingsWindow,
+              let appState,
+              appState.activeBrowserLogin?.isAwaitingCodeInput == true else {
             return
         }
+        appState.requestSettingsFocus(tab: .accounts, focusVerificationCode: true)
+    }
 
-        let hosting = NSHostingController(rootView: SettingsView(appState: appState))
-        let window = NSWindow(contentViewController: hosting)
-        window.title = "Tide 设置"
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.titleVisibility = .visible
-        window.titlebarAppearsTransparent = false
-        window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 520, height: 520))
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(nil)
+    private var hasOpenStandardWindow: Bool {
+        let settingsOpen = (settingsWindow?.isVisible == true) || (settingsWindow?.isMiniaturized == true)
+        let aboutOpen = (aboutWindow?.isVisible == true) || (aboutWindow?.isMiniaturized == true)
+        return settingsOpen || aboutOpen
+    }
+
+    private func syncActivationPolicy() {
+        let desired: NSApplication.ActivationPolicy = hasOpenStandardWindow ? .regular : .accessory
+        if NSApp.activationPolicy() != desired {
+            NSApp.setActivationPolicy(desired)
+        }
+    }
+
+    private func prepareForPopoverOpen() {
+        let userIsInStandardWindow = NSApp.isActive && (
+            settingsWindow?.isKeyWindow == true || aboutWindow?.isKeyWindow == true
+        )
+        guard !userIsInStandardWindow else { return }
+
+        if let settingsWindow, settingsWindow.isVisible {
+            settingsWindow.orderOut(nil)
+        }
+        if let aboutWindow, aboutWindow.isVisible {
+            aboutWindow.orderOut(nil)
+        }
+    }
+
+    private func promoteStandardWindow(_ window: NSWindow, keepFirstResponder: Bool = false) {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
-        self.settingsWindow = window
+        window.makeKeyAndOrderFront(nil)
+        if !keepFirstResponder {
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    private func openAboutWindow() {
+        let window: NSWindow
+        if let existing = aboutWindow {
+            window = existing
+        } else {
+            let hosting = NSHostingController(rootView: AboutView())
+            let created = NSWindow(contentViewController: hosting)
+            created.title = "关于 Tide"
+            created.styleMask = [.titled, .closable]
+            created.titleVisibility = .visible
+            created.titlebarAppearsTransparent = false
+            created.isReleasedWhenClosed = false
+            created.delegate = self
+            created.setContentSize(NSSize(width: 300, height: 240))
+            created.center()
+            self.aboutWindow = created
+            window = created
+        }
+
+        promoteStandardWindow(window)
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func openSettingsWindow(tab: SettingsTab? = nil, focusVerificationCode: Bool = false) {
+        guard let appState else { return }
+        if let tab {
+            appState.requestSettingsFocus(tab: tab, focusVerificationCode: focusVerificationCode)
+        }
+
+        let window: NSWindow
+        if let existing = settingsWindow {
+            window = existing
+        } else {
+            let hosting = NSHostingController(rootView: SettingsView(appState: appState))
+            let created = NSWindow(contentViewController: hosting)
+            created.title = "Tide 设置"
+            created.styleMask = [.titled, .closable, .miniaturizable]
+            created.titleVisibility = .visible
+            created.titlebarAppearsTransparent = false
+            created.isReleasedWhenClosed = false
+            created.delegate = self
+            created.setContentSize(NSSize(width: 620, height: 540))
+            created.center()
+            self.settingsWindow = created
+            window = created
+        }
+
+        promoteStandardWindow(window, keepFirstResponder: focusVerificationCode)
+        DispatchQueue.main.async { [weak appState] in
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            if let tab, focusVerificationCode {
+                appState?.requestSettingsFocus(tab: tab, focusVerificationCode: true)
+            }
+        }
     }
 }
 
@@ -88,6 +215,7 @@ struct TideApp: App {
             let view = PopoverContentView(
                 groups: groups,
                 selectedAccountByProvider: [:],
+                multiAccountLayout: .stacked,
                 lowThresholdPercent: 15.0,
                 isRefreshing: false,
                 lastUpdated: now,
@@ -169,11 +297,15 @@ struct TideApp: App {
                 deviceCode: nil
             )
         )
-        for (name, tab) in [("settings-accounts.png", SettingsTab.accounts), ("settings-general.png", SettingsTab.general)] {
+        for (name, tab) in [
+            ("settings-quota.png", SettingsTab.quota),
+            ("settings-accounts.png", SettingsTab.accounts),
+            ("settings-network.png", SettingsTab.networkAndPrivacy)
+        ] {
             let hosting = NSHostingView(
                 rootView: SettingsView(appState: demoState, selectedTab: tab)
             )
-            let size = NSSize(width: 520, height: 520)
+            let size = NSSize(width: 620, height: 540)
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .closable],

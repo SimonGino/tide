@@ -42,4 +42,21 @@ public enum QuotaFormatter {
         let hours = mins / 60
         return "\(hours) 小时前更新"
     }
+
+    public static func cacheAgeString(from fetchedAt: Date, now: Date) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(fetchedAt)))
+        if elapsed < 60 {
+            return "刚刚缓存"
+        }
+        let mins = elapsed / 60
+        if mins < 60 {
+            return "\(mins) 分钟前缓存"
+        }
+        let hours = mins / 60
+        if hours < 24 {
+            return "\(hours) 小时前缓存"
+        }
+        let days = hours / 24
+        return "\(days) 天前缓存"
+    }
 }

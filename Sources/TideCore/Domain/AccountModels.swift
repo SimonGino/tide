@@ -216,13 +216,19 @@ public enum ProfileLoginCommand {
     public static func command(
         for account: AccountIdentity,
         agyPath: String = "agy",
-        proxyURL: String? = nil
+        proxyMode: ProxyMode = .custom,
+        proxyURL: String? = nil,
+        systemProxyResolver: () -> String? = ProxyConfiguration.systemProxyURL
     ) -> String? {
         guard case .isolatedProfile(let path) = account.source else { return nil }
         let expanded = NSString(string: path).expandingTildeInPath
         let quotedPath = shellQuote(expanded)
         let proxyPrefix: String
-        if let normalized = ProxyConfiguration.normalizedURLString(proxyURL) {
+        if let normalized = ProxyConfiguration.effectiveProxyURL(
+            mode: proxyMode,
+            customProxyURL: proxyURL,
+            systemProxyResolver: systemProxyResolver
+        ) {
             let q = shellQuote(normalized)
             proxyPrefix = "HTTPS_PROXY=\(q) HTTP_PROXY=\(q) "
         } else {

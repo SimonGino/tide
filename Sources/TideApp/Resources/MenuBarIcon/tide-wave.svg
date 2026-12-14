@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Simplified monochrome woodblock silhouette inspired by The Great Wave off Kanagawa -->
+  <!-- Main curling wave body with iconic claw-like crest tips -->
+  <path
+    fill="#000000"
+    fill-rule="evenodd"
+    d="M 5.5 52.5
+       C 5.0 34.0, 12.2 14.0, 29.6 10.0
+       C 37.8 8.2, 45.2 10.8, 50.6 15.8
+       C 47.0 15.0, 44.0 15.4, 41.6 16.6
+       C 45.4 17.4, 49.0 19.6, 51.8 23.4
+       C 47.8 22.0, 44.4 21.8, 41.8 22.8
+       C 44.6 24.6, 46.2 27.0, 46.6 29.8
+       C 42.6 27.0, 39.0 25.2, 35.4 25.4
+       C 28.8 25.8, 24.6 31.6, 25.8 38.4
+       C 27.2 46.0, 36.2 50.8, 48.4 49.6
+       C 52.6 49.2, 55.8 47.8, 58.5 45.8
+       C 57.8 51.4, 55.5 55.5, 51.0 56.0
+       L 10.8 56.0
+       C 7.4 56.0, 5.8 54.5, 5.5 52.5 Z
+       M 13.4 43.4
+       C 14.2 30.6, 20.8 20.2, 32.8 17.8
+       C 23.2 22.2, 18.6 32.0, 19.2 42.6
+       C 19.8 46.8, 22.8 49.8, 28.4 51.2
+       C 20.4 51.0, 13.0 48.0, 13.4 43.4 Z"
+  />
+
+  <!-- Distant Mount Fuji silhouette nestled cleanly beneath the curling wave -->
+  <path
+    fill="#000000"
+    d="M 33.4 43.0
+       C 38.4 41.2, 42.2 36.6, 44.7 31.8
+       L 46.7 31.8
+       C 49.2 36.6, 53.0 41.2, 58.0 43.0
+       C 53.2 44.3, 48.7 44.8, 45.7 44.8
+       C 42.7 44.8, 38.2 44.3, 33.4 43.0 Z"
+  />
+
+  <!-- Floating foam droplets sprayed off the wave crest -->
+  <circle cx="54.4" cy="13.8" r="2.3" fill="#000000"/>
+  <circle cx="57.6" cy="20.4" r="2.0" fill="#000000"/>
+  <circle cx="51.6" cy="28.2" r="1.8" fill="#000000"/>
+</svg>

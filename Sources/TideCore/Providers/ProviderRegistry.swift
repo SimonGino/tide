@@ -13,11 +13,12 @@ public struct ProviderRegistry: Sendable {
 
     public static func live(
         allowClaudeKeychainRead: Bool = false,
+        proxyMode: ProxyMode = .system,
         proxyURL: String? = nil
     ) -> ProviderRegistry {
-        let http = URLSessionHTTPClient(proxyURL: proxyURL)
+        let http = URLSessionHTTPClient(proxyMode: proxyMode, proxyURL: proxyURL)
         return ProviderRegistry(adapters: [
-            AntigravityProvider(proxyURL: proxyURL),
+            AntigravityProvider(proxyMode: proxyMode, proxyURL: proxyURL),
             CodexProvider(http: http),
             ClaudeProvider(http: http, allowForeignKeychainRead: allowClaudeKeychainRead)
         ])
