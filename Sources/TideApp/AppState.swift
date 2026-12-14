@@ -3,6 +3,20 @@ import Foundation
 import Observation
 import TideCore
 
+struct ActiveBrowserLogin: Equatable {
+    enum Phase: Equatable {
+        case starting
+        case awaitingBrowser(url: URL, acceptsCode: Bool, deviceCode: String?)
+        case submitting(url: URL)
+        case failed(String)
+    }
+
+    let accountID: UUID
+    let provider: ProviderID
+    let alias: String
+    var phase: Phase
+}
+
 @MainActor
 @Observable
 final class TideAppState {
@@ -10,11 +24,13 @@ final class TideAppState {
     var snapshots: [AccountSnapshot]
     var isRefreshing: Bool = false
     var lastUpdated: Date?
+    var activeBrowserLogin: ActiveBrowserLogin?
 
     private let store: AccountStore
     private let keychain: KeychainAccessing
     private var coordinator: QuotaRefreshCoordinator
     private var pollingTask: Task<Void, Never>?
+    private var activeLoginSession: CLILoginSession?
     private var activeRefreshCount = 0
     private var hasBootstrapped = false
     private let demoMode: Bool
@@ -68,34 +84,77 @@ final class TideAppState {
         return ProfileLoginCommand.command(for: account, agyPath: agyPath)
     }
 
-    func launchTerminalLogin(for account: AccountIdentity) {
-        guard let cmd = loginCommand(for: account) else { return }
-        let script = """
-        #!/usr/bin/env bash
-        set -e
-        clear
-        echo "=== Tide 独立账号登录：\(account.provider.displayName)（\(account.alias)） ==="
-        echo "执行命令：\(cmd)"
-        echo ""
-        \(cmd)
-        echo ""
-        echo "登录完成后，请回到菜单栏 Tide 点击刷新即可查看独立额度。"
-        """
-        let scriptURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tide-login-\(account.id.uuidString.prefix(8)).command")
-        do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-            let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
-            if FileManager.default.fileExists(atPath: terminalURL.path) {
-                NSWorkspace.shared.open([scriptURL], withApplicationAt: terminalURL, configuration: NSWorkspace.OpenConfiguration())
-            } else {
-                NSWorkspace.shared.open(scriptURL)
-            }
-        } catch {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(cmd, forType: .string)
+    func canStartBrowserLogin(for account: AccountIdentity) -> Bool {
+        CLILoginCommandSpec.resolve(for: account) != nil
+    }
+
+    func startBrowserLogin(for account: AccountIdentity) {
+        cancelBrowserLogin()
+
+        guard let spec = CLILoginCommandSpec.resolve(for: account) else {
+            activeBrowserLogin = ActiveBrowserLogin(
+                accountID: account.id,
+                provider: account.provider,
+                alias: account.alias,
+                phase: .failed("未检测到 \(account.provider.displayName) CLI，请先安装对应 CLI 工具。")
+            )
+            return
         }
+
+        let session = CLILoginSession()
+        activeLoginSession = session
+        activeBrowserLogin = ActiveBrowserLogin(
+            accountID: account.id,
+            provider: account.provider,
+            alias: account.alias,
+            phase: .starting
+        )
+
+        let autoOpen = spec.autoOpenBrowserInApp
+        let acceptsCode = spec.acceptsCodeInput
+
+        session.start(spec: spec) { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeLoginSession === session else { return }
+                switch event {
+                case .authURL(let url, let deviceCode):
+                    self.activeBrowserLogin?.phase = .awaitingBrowser(
+                        url: url,
+                        acceptsCode: acceptsCode,
+                        deviceCode: deviceCode
+                    )
+                    if autoOpen {
+                        NSWorkspace.shared.open(url)
+                    }
+                case .completed:
+                    self.activeLoginSession = nil
+                    self.activeBrowserLogin = nil
+                    self.preferences.selectedAccountByProvider[account.provider] = account.id
+                    self.persistPreferences()
+                    Task { await self.refreshNow(manual: true) }
+                case .failed(let message):
+                    self.activeLoginSession = nil
+                    self.activeBrowserLogin?.phase = .failed(message)
+                }
+            }
+        }
+    }
+
+    func submitBrowserLoginCode(_ code: String) {
+        guard let session = activeLoginSession,
+              let current = activeBrowserLogin else { return }
+        if case .awaitingBrowser(let url, _, _) = current.phase {
+            activeBrowserLogin?.phase = .submitting(url: url)
+        }
+        if !session.submitCode(code) {
+            activeBrowserLogin?.phase = .failed("无法提交验证码，登录会话已结束，请重新开始。")
+        }
+    }
+
+    func cancelBrowserLogin() {
+        activeLoginSession?.cancel()
+        activeLoginSession = nil
+        activeBrowserLogin = nil
     }
 
     func bootstrapIfNeeded() async {
@@ -160,7 +219,7 @@ final class TideAppState {
         persistPreferences()
     }
 
-    func addAccount(_ account: AccountIdentity, secretToken: String?) {
+    func addAccount(_ account: AccountIdentity, secretToken: String?, startBrowserLoginAfterAdd: Bool = false) {
         if case .appKeychain(let slotID) = account.source,
            let token = secretToken, !token.isEmpty {
             switch account.provider {
@@ -182,10 +241,17 @@ final class TideAppState {
         preferences.accounts.append(account)
         preferences.selectedAccountByProvider[account.provider] = account.id
         persistPreferences()
-        Task { await refreshNow(manual: true) }
+        if startBrowserLoginAfterAdd {
+            startBrowserLogin(for: account)
+        } else {
+            Task { await refreshNow(manual: true) }
+        }
     }
 
     func removeAccount(id: UUID) {
+        if activeBrowserLogin?.accountID == id {
+            cancelBrowserLogin()
+        }
         if let existing = preferences.accounts.first(where: { $0.id == id }),
            case .appKeychain(let slotID) = existing.source {
             let service = existing.provider == .claude ? ClaudeProvider.appKeychainService : CodexProvider.appKeychainService

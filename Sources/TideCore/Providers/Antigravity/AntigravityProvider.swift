@@ -277,7 +277,7 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             || lower.contains("not authenticated")
             || lower.contains("api key") {
             if case .isolatedProfile = source {
-                return .authExpired(message: "该独立账号尚未登录，请在设置中点击「终端登录」", cached: nil)
+                return .authExpired(message: "该独立账号尚未登录，请在设置中点击「浏览器登录」", cached: nil)
             }
             return .unconfigured(hint: "尚未登录 agy CLI（运行 agy login 完成登录）")
         }

@@ -188,7 +188,7 @@ struct AntigravityCodexTests {
         let isolatedAcc = AccountIdentity(provider: .antigravity, alias: "备用", source: .isolatedProfile(path: "/tmp/agy-alt"))
         let isolatedSnap = await provider.fetch(account: isolatedAcc)
         if case .authExpired(let msg, _) = isolatedSnap.state {
-            #expect(msg.contains("终端登录"))
+            #expect(msg.contains("浏览器登录"))
         } else {
             Issue.record("Expected authExpired for unsigned isolated agy, got \(isolatedSnap.state)")
         }

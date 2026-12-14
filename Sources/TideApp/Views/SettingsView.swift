@@ -2,191 +2,577 @@ import AppKit
 import SwiftUI
 import TideCore
 
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case accounts = "多账号"
+    case general = "通用与安全"
+    var id: Self { self }
+}
+
 struct SettingsView: View {
     @Bindable var appState: TideAppState
+    @State var selectedTab: SettingsTab = .accounts
     @State private var addAccountProvider: ProviderID?
     @State private var copiedAccountID: UUID?
+    @State private var copiedLoginURL = false
+    @State private var verificationCode: String = ""
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        TabView {
-            accountsTab
-                .tabItem {
-                    Label("多账号", systemImage: "person.2")
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Picker("", selection: $selectedTab) {
+                    ForEach(SettingsTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
                 }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 220)
+                Spacer()
+            }
+            .padding(.vertical, 10)
+            .background(Color(nsColor: .windowBackgroundColor))
 
-            generalTab
-                .tabItem {
-                    Label("通用与安全", systemImage: "slider.horizontal.3")
+            Divider()
+
+            Group {
+                switch selectedTab {
+                case .accounts:
+                    accountsTab
+                case .general:
+                    generalTab
                 }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 510, height: 440)
+        .frame(width: 520, height: 470)
+        .background(Color(nsColor: .windowBackgroundColor))
         .sheet(item: $addAccountProvider) { initialProvider in
-            AddAccountSheet(initialProvider: initialProvider) { newAccount, secretToken in
-                appState.addAccount(newAccount, secretToken: secretToken)
+            AddAccountSheet(initialProvider: initialProvider) { newAccount, secretToken, startLogin in
+                appState.addAccount(
+                    newAccount,
+                    secretToken: secretToken,
+                    startBrowserLoginAfterAdd: startLogin
+                )
             }
         }
     }
 
     private var accountsTab: some View {
-        Form {
-            ForEach(ProviderID.allCases) { provider in
-                let providerAccounts = appState.preferences.accounts
-                    .filter { $0.provider == provider }
-                    .sorted { $0.sortOrder < $1.sortOrder }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(ProviderID.allCases) { provider in
+                    let providerAccounts = appState.preferences.accounts
+                        .filter { $0.provider == provider }
+                        .sorted { $0.sortOrder < $1.sortOrder }
 
-                Section {
-                    ForEach(providerAccounts) { account in
-                        HStack(spacing: 10) {
-                            Toggle("", isOn: bindingForEnabled(account.id))
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.mini)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                TextField("账号别名", text: bindingForAlias(account.id))
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 13, weight: .medium))
-
-                                Text(sourceDescription(account.source))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 6) {
+                            ProviderIconView(provider: provider, size: 14)
+                            Text(provider.displayName)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Button {
+                                addAccountProvider = provider
+                            } label: {
+                                Label("添加", systemImage: "plus")
+                                    .font(.system(size: 11.5, weight: .medium))
                             }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 4)
 
-                            Spacer(minLength: 8)
+                        VStack(spacing: 0) {
+                            ForEach(Array(providerAccounts.enumerated()), id: \.element.id) { index, account in
+                                if index > 0 {
+                                    Divider()
+                                        .padding(.leading, 44)
+                                }
+                                accountRow(account)
 
-                            if account.source == .systemDefault {
-                                Text(statusBadgeText(for: account))
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                HStack(spacing: 6) {
-                                    if appState.loginCommand(for: account) != nil {
-                                        Button("终端登录") {
-                                            appState.launchTerminalLogin(for: account)
-                                        }
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                        .help("在终端中以独立隔离目录登录该账号")
-
-                                        Button {
-                                            copyLoginCommand(for: account)
-                                        } label: {
-                                            Image(systemName: copiedAccountID == account.id ? "checkmark" : "doc.on.doc")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(copiedAccountID == account.id ? .green : .secondary)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .help("复制独立目录登录命令")
-                                    }
-
-                                    Button(role: .destructive) {
-                                        appState.removeAccount(id: account.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("移除该账号")
+                                if let login = appState.activeBrowserLogin, login.accountID == account.id {
+                                    Divider()
+                                        .padding(.leading, 12)
+                                    browserLoginCard(login, account: account)
                                 }
                             }
                         }
-                        .padding(.vertical, 3)
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        ProviderIconView(provider: provider, size: 14)
-                        Text(provider.displayName)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Button {
-                            addAccountProvider = provider
-                        } label: {
-                            Label("添加", systemImage: "plus")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(cardFillColor)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(cardBorderColor, lineWidth: 0.5)
+                        )
                     }
                 }
-            }
 
-            Section {
                 Text("每个厂商默认自动只读本机 CLI 登录作为第 1 个账号；点击对应厂商右上角「+ 添加」可接入更多独立目录、Keychain 槽位或 claude-swap 账号。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
+            .padding(18)
+        }
+    }
+
+    private func accountRow(_ account: AccountIdentity) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Toggle("", isOn: bindingForEnabled(account.id))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .fixedSize()
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    TextField("", text: bindingForAlias(account.id), prompt: Text("账号别名"))
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 32, alignment: .leading)
+
+                    statusBadge(for: account)
+                    Spacer(minLength: 0)
+                }
+
+                Text(sourceDescription(account.source))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(0)
+
+            HStack(spacing: 6) {
+                if shouldShowBrowserLoginButton(for: account) {
+                    let isLoggingIn = appState.activeBrowserLogin?.accountID == account.id
+                    Button(isLoggingIn ? "登录中…" : "浏览器登录") {
+                        verificationCode = ""
+                        copiedLoginURL = false
+                        appState.startBrowserLogin(for: account)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isLoggingIn)
+                    .help("使用系统默认浏览器完成登录授权")
+                }
+
+                if account.source != .systemDefault {
+                    if appState.loginCommand(for: account) != nil {
+                        Button {
+                            copyLoginCommand(for: account)
+                        } label: {
+                            Image(systemName: copiedAccountID == account.id ? "checkmark" : "terminal")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(copiedAccountID == account.id ? .green : .secondary)
+                                .frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.plain)
+                        .help("复制 CLI 登录命令（可用于 Ghostty / iTerm 等任意终端）")
+                    }
+
+                    Button(role: .destructive) {
+                        appState.removeAccount(id: account.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help("移除该账号")
+                }
+            }
+            .fixedSize(horizontal: true, vertical: true)
+            .layoutPriority(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func shouldShowBrowserLoginButton(for account: AccountIdentity) -> Bool {
+        guard appState.canStartBrowserLogin(for: account) else { return false }
+        if account.source != .systemDefault {
+            return true
+        }
+        guard let snap = appState.snapshot(for: account.id) else { return false }
+        switch snap.state {
+        case .unconfigured, .authExpired:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func browserLoginCard(_ login: ActiveBrowserLogin, account: AccountIdentity) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                switch login.phase {
+                case .starting, .awaitingBrowser, .submitting:
+                    ProgressView()
+                        .controlSize(.small)
+                case .failed:
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(TideTheme.fillColor(for: .low, colorScheme: colorScheme))
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("请在浏览器中完成 \(login.provider.displayName)（\(login.alias)）登录")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+
+                    Text(browserLoginSubtitle(for: login.phase))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Button("取消") {
+                    verificationCode = ""
+                    appState.cancelBrowserLogin()
+                }
+                .font(.system(size: 11.5))
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+
+            switch login.phase {
+            case .starting:
+                EmptyView()
+
+            case .awaitingBrowser(let url, let acceptsCode, let deviceCode):
+                browserURLRow(url)
+
+                if let deviceCode {
+                    HStack(spacing: 8) {
+                        Text("一次性验证码：")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Text(deviceCode)
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .textSelection(.enabled)
+                        Button("复制") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(deviceCode, forType: .string)
+                        }
+                        .font(.system(size: 11))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+
+                if acceptsCode {
+                    HStack(spacing: 8) {
+                        TextField("", text: $verificationCode, prompt: Text("粘贴页面显示的验证码或完整回调链接"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12))
+                            .onSubmit {
+                                submitCurrentCode()
+                            }
+
+                        Button("完成登录") {
+                            submitCurrentCode()
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                        .disabled(verificationCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+            case .submitting(let url):
+                browserURLRow(url)
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("正在验证授权码并同步额度…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+
+            case .failed(let message):
+                HStack(spacing: 8) {
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(TideTheme.fillColor(for: .low, colorScheme: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("重试") {
+                        verificationCode = ""
+                        appState.startBrowserLogin(for: account)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
         }
-        .formStyle(.grouped)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            colorScheme == .dark
+                ? Color.white.opacity(0.03)
+                : Color.black.opacity(0.022)
+        )
+    }
+
+    private func browserURLRow(_ url: URL) -> some View {
+        HStack(spacing: 8) {
+            Text(url.absoluteString)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(colorScheme == .dark ? Color.black.opacity(0.25) : Color.white)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(cardBorderColor, lineWidth: 0.75)
+                )
+                .textSelection(.enabled)
+
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                copiedLoginURL = true
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    copiedLoginURL = false
+                }
+            } label: {
+                Image(systemName: copiedLoginURL ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12))
+                    .foregroundStyle(copiedLoginURL ? .green : .secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help("复制登录链接")
+
+            Button("重新打开") {
+                NSWorkspace.shared.open(url)
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    private func browserLoginSubtitle(for phase: ActiveBrowserLogin.Phase) -> String {
+        switch phase {
+        case .starting:
+            "正在准备登录链接…"
+        case .awaitingBrowser(_, let acceptsCode, _):
+            acceptsCode
+                ? "已打开系统默认浏览器，完成授权后如页面显示代码，请粘贴到下方。"
+                : "请在系统默认浏览器中完成授权，授权完成后将自动同步额度。"
+        case .submitting:
+            "已提交授权码，正在等待认证完成…"
+        case .failed:
+            "登录过程中出现问题"
+        }
+    }
+
+    private func submitCurrentCode() {
+        let trimmed = verificationCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        appState.submitBrowserLoginCode(trimmed)
+    }
+
+    private func statusBadge(for account: AccountIdentity) -> some View {
+        let (text, fg, bg) = statusBadgeStyle(for: account)
+        return Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(bg))
+            .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private func statusBadgeStyle(for account: AccountIdentity) -> (String, Color, Color) {
+        guard let snap = appState.snapshot(for: account.id) else {
+            return ("本机默认", .secondary, Color.secondary.opacity(0.12))
+        }
+        switch snap.state {
+        case .loaded:
+            let tint = TideTheme.fillColor(for: .normal, colorScheme: colorScheme)
+            return ("已连接", tint, tint.opacity(0.14))
+        case .unconfigured:
+            return ("未登录", .secondary, Color.secondary.opacity(0.12))
+        case .authExpired:
+            let tint = TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+            return ("需登录", tint, tint.opacity(0.14))
+        case .rateLimited:
+            let tint = TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+            return ("限流中", tint, tint.opacity(0.14))
+        case .error:
+            let tint = TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+            return ("异常", tint, tint.opacity(0.14))
+        case .idle, .loading:
+            return ("检测中", .secondary, Color.secondary.opacity(0.12))
+        }
+    }
+
+    private var cardFillColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.055)
+            : Color(nsColor: .controlBackgroundColor)
+    }
+
+    private var cardBorderColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.10)
+            : Color.black.opacity(0.08)
     }
 
     private var generalTab: some View {
-        Form {
-            Section("轮询与显示") {
-                Toggle(
-                    "自动隐藏未配置的默认厂商",
-                    isOn: Binding(
-                        get: { appState.preferences.hideUnconfiguredAccounts },
-                        set: { appState.updateHideUnconfiguredAccounts($0) }
-                    )
-                )
-                Text("开启后，本机未订阅/未登录的默认厂商不会占用菜单栏弹窗空间；手动添加的账号以及过期/报错提醒始终保留展示。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("轮询与显示")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 4)
 
-                Picker("自动刷新间隔", selection: Binding(
-                    get: { appState.preferences.refreshIntervalSeconds },
-                    set: { appState.updateRefreshInterval($0) }
-                )) {
-                    Text("3 分钟").tag(180)
-                    Text("5 分钟（推荐）").tag(300)
-                    Text("10 分钟").tag(600)
-                    Text("15 分钟").tag(900)
-                }
+                    VStack(spacing: 0) {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("自动隐藏未配置的默认厂商")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("未订阅或未登录的默认厂商不占弹窗空间；手动添加账号与异常提醒始终保留。")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            Toggle("", isOn: Binding(
+                                get: { appState.preferences.hideUnconfiguredAccounts },
+                                set: { appState.updateHideUnconfiguredAccounts($0) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("低额度标红阈值")
-                        Spacer()
-                        Text("\(Int(appState.preferences.lowThresholdPercent))%")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        Divider().padding(.leading, 14)
+
+                        HStack(alignment: .center, spacing: 12) {
+                            Text("自动刷新间隔")
+                                .font(.system(size: 13, weight: .medium))
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { appState.preferences.refreshIntervalSeconds },
+                                set: { appState.updateRefreshInterval($0) }
+                            )) {
+                                Text("3 分钟").tag(180)
+                                Text("5 分钟（推荐）").tag(300)
+                                Text("10 分钟").tag(600)
+                                Text("15 分钟").tag(900)
+                            }
+                            .labelsHidden()
+                            .frame(width: 148)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+
+                        Divider().padding(.leading, 14)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("低额度标红阈值")
+                                    .font(.system(size: 13, weight: .medium))
+                                Spacer()
+                                Text("\(Int(appState.preferences.lowThresholdPercent))%")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { appState.preferences.lowThresholdPercent },
+                                    set: { appState.updateLowThreshold($0) }
+                                ),
+                                in: 5...30,
+                                step: 1
+                            )
+                            Text("Antigravity 遵循官方低频建议，仅在启动与手动刷新时拉取，避免触发限流。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
                     }
-                    Slider(
-                        value: Binding(
-                            get: { appState.preferences.lowThresholdPercent },
-                            set: { appState.updateLowThreshold($0) }
-                        ),
-                        in: 5...30,
-                        step: 1
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(cardFillColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(cardBorderColor, lineWidth: 0.5)
                     )
                 }
-                Text("Antigravity 遵循官方低频建议，仅在启动与手动点击刷新时拉取，避免触发限流。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
 
-            Section("凭证与隐私边界") {
-                Toggle(
-                    "允许静默读取 Claude Code 系统 Keychain 凭证",
-                    isOn: Binding(
-                        get: { appState.preferences.allowClaudeKeychainRead },
-                        set: { appState.updateClaudeKeychainConsent($0) }
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("凭证与隐私边界")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 4)
+
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("允许静默读取 Claude Code 系统 Keychain 凭证")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("默认关闭以避免触发 macOS 密码弹窗；开启后后台仍采用 fail-closed 无弹窗模式读取。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: Binding(
+                            get: { appState.preferences.allowClaudeKeychainRead },
+                            set: { appState.updateClaudeKeychainConsent($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(cardFillColor)
                     )
-                )
-                Text("默认关闭以避免触发 macOS 系统密码弹窗；开启后后台仍采用 fail-closed 无弹窗模式读取。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(cardBorderColor, lineWidth: 0.5)
+                    )
+                }
             }
+            .padding(18)
         }
-        .formStyle(.grouped)
     }
 
     private func bindingForEnabled(_ id: UUID) -> Binding<Bool> {
@@ -216,36 +602,16 @@ struct SettingsView: View {
         }
     }
 
-    private func statusBadgeText(for account: AccountIdentity) -> String {
-        guard let snap = appState.snapshot(for: account.id) else {
-            return "本机默认"
-        }
-        switch snap.state {
-        case .loaded:
-            return "已连接"
-        case .unconfigured:
-            return "未登录"
-        case .authExpired:
-            return "需重登"
-        case .rateLimited:
-            return "限流中"
-        case .error:
-            return "异常"
-        case .idle, .loading:
-            return "本机默认"
-        }
-    }
-
     private func sourceDescription(_ source: AccountSource) -> String {
         switch source {
         case .systemDefault:
             "自动只读本机默认 CLI 登录"
         case .isolatedProfile(let path):
-            "独立配置目录：\(path)"
+            "独立目录：\(path)"
         case .externalSwitcher(let tool, let slot):
             "外部切号器：\(tool) (槽位 \(slot))"
         case .appKeychain(let slotID):
-            "Tide 自有 Keychain 槽位：\(slotID)"
+            "Tide Keychain 槽位：\(slotID)"
         }
     }
 }
@@ -258,7 +624,7 @@ private struct AddAccountSheet: View {
         var id: Self { self }
     }
 
-    let onAdd: (AccountIdentity, String?) -> Void
+    let onAdd: (AccountIdentity, String?, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var provider: ProviderID
@@ -269,7 +635,7 @@ private struct AddAccountSheet: View {
     @State private var swapToolPath: String = "/opt/homebrew/bin/cswap"
     @State private var swapSlot: String = "2"
 
-    init(initialProvider: ProviderID, onAdd: @escaping (AccountIdentity, String?) -> Void) {
+    init(initialProvider: ProviderID, onAdd: @escaping (AccountIdentity, String?, Bool) -> Void) {
         self._provider = State(initialValue: initialProvider)
         self.onAdd = onAdd
     }
@@ -298,7 +664,7 @@ private struct AddAccountSheet: View {
                     }
                 }
 
-                TextField("账号别名（如：备用、公司）", text: $alias)
+                TextField("账号别名", text: $alias, prompt: Text("如：备用、公司"))
 
                 Picker("接入方式", selection: $mode) {
                     ForEach(availableModes) { m in
@@ -308,23 +674,26 @@ private struct AddAccountSheet: View {
 
                 switch mode {
                 case .isolatedDir:
-                    HStack {
-                        TextField("留空自动创建独立目录", text: $profilePath)
-                        Button("选择…") { pickFolder() }
+                    LabeledContent("独立目录") {
+                        HStack(spacing: 6) {
+                            TextField("", text: $profilePath, prompt: Text("留空自动创建"))
+                                .labelsHidden()
+                            Button("选择…") { pickFolder() }
+                        }
                     }
                     Text(isolatedLoginTip)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
                 case .keychainToken:
-                    SecureField("粘贴 OAuth Access Token", text: $oauthToken)
+                    SecureField("OAuth Token", text: $oauthToken, prompt: Text("粘贴 Access Token"))
                     Text("Token 仅存本机 Tide Keychain（com.tide.secrets.*），绝不落盘明文或覆盖外部 CLI。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
                 case .claudeSwap:
-                    TextField("cswap 可执行文件路径", text: $swapToolPath)
-                    TextField("槽位编号或名称（如 2）", text: $swapSlot)
+                    TextField("cswap 路径", text: $swapToolPath)
+                    TextField("槽位编号", text: $swapSlot, prompt: Text("如 2"))
                 }
             }
             .formStyle(.grouped)
@@ -332,7 +701,7 @@ private struct AddAccountSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
-                Button("保存并刷新") {
+                Button(willStartBrowserLogin ? "保存并浏览器登录" : "保存并刷新") {
                     submit()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -341,7 +710,11 @@ private struct AddAccountSheet: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
         }
-        .frame(width: 440, height: 340)
+        .frame(width: 460, height: 350)
+    }
+
+    private var willStartBrowserLogin: Bool {
+        mode == .isolatedDir && profilePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var availableModes: [Mode] {
@@ -353,11 +726,7 @@ private struct AddAccountSheet: View {
     }
 
     private var isolatedLoginTip: String {
-        switch provider {
-        case .claude: "保存后点击该账号右侧「终端登录」，或执行：CLAUDE_CONFIG_DIR=<目录> claude"
-        case .codex: "保存后点击该账号右侧「终端登录」，或执行：CODEX_HOME=<目录> codex login"
-        case .antigravity: "保存后点击该账号右侧「终端登录」，或执行：HOME=<目录> AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login"
-        }
+        "留空将自动创建隔离目录，保存后直接唤起系统默认浏览器完成登录，不影响你的主号，也不依赖特定终端。"
     }
 
     private func pickFolder() {
@@ -408,7 +777,7 @@ private struct AddAccountSheet: View {
             isDefaultActive: false,
             sortOrder: 99
         )
-        onAdd(account, secret)
+        onAdd(account, secret, willStartBrowserLogin)
         dismiss()
     }
 }
