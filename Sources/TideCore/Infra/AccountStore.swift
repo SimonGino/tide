@@ -6,6 +6,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
     public var hideUnconfiguredAccounts: Bool
     public var lowThresholdPercent: Double
     public var refreshIntervalSeconds: Int
+    public var proxyURL: String
     public var selectedAccountByProvider: [ProviderID: UUID]
 
     public init(
@@ -14,6 +15,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         hideUnconfiguredAccounts: Bool = true,
         lowThresholdPercent: Double = 15.0,
         refreshIntervalSeconds: Int = 300,
+        proxyURL: String = "",
         selectedAccountByProvider: [ProviderID: UUID] = [:]
     ) {
         self.accounts = accounts
@@ -21,6 +23,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         self.hideUnconfiguredAccounts = hideUnconfiguredAccounts
         self.lowThresholdPercent = lowThresholdPercent
         self.refreshIntervalSeconds = refreshIntervalSeconds
+        self.proxyURL = proxyURL
         self.selectedAccountByProvider = selectedAccountByProvider
     }
 
@@ -30,6 +33,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         case hideUnconfiguredAccounts
         case lowThresholdPercent
         case refreshIntervalSeconds
+        case proxyURL
         case selectedAccountByProvider
     }
 
@@ -41,6 +45,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         self.hideUnconfiguredAccounts = try container.decodeIfPresent(Bool.self, forKey: .hideUnconfiguredAccounts) ?? true
         self.lowThresholdPercent = try container.decodeIfPresent(Double.self, forKey: .lowThresholdPercent) ?? 15.0
         self.refreshIntervalSeconds = try container.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 300
+        self.proxyURL = try container.decodeIfPresent(String.self, forKey: .proxyURL) ?? ""
         self.selectedAccountByProvider = try container.decodeIfPresent([ProviderID: UUID].self, forKey: .selectedAccountByProvider) ?? [:]
     }
 }

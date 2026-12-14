@@ -40,7 +40,7 @@ final class TideAppDelegate: NSObject, NSApplicationDelegate {
         window.titleVisibility = .visible
         window.titlebarAppearsTransparent = false
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 520, height: 470))
+        window.setContentSize(NSSize(width: 520, height: 520))
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(nil)
@@ -173,7 +173,7 @@ struct TideApp: App {
             let hosting = NSHostingView(
                 rootView: SettingsView(appState: demoState, selectedTab: tab)
             )
-            let size = NSSize(width: 520, height: 470)
+            let size = NSSize(width: 520, height: 520)
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .closable],

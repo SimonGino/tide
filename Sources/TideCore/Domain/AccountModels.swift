@@ -213,18 +213,29 @@ public enum ProfileLoginCommand {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    public static func command(for account: AccountIdentity, agyPath: String = "agy") -> String? {
+    public static func command(
+        for account: AccountIdentity,
+        agyPath: String = "agy",
+        proxyURL: String? = nil
+    ) -> String? {
         guard case .isolatedProfile(let path) = account.source else { return nil }
         let expanded = NSString(string: path).expandingTildeInPath
         let quotedPath = shellQuote(expanded)
+        let proxyPrefix: String
+        if let normalized = ProxyConfiguration.normalizedURLString(proxyURL) {
+            let q = shellQuote(normalized)
+            proxyPrefix = "HTTPS_PROXY=\(q) HTTP_PROXY=\(q) "
+        } else {
+            proxyPrefix = ""
+        }
         switch account.provider {
         case .antigravity:
             let quotedBin = shellQuote(agyPath)
-            return "HOME=\(quotedPath) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
+            return "\(proxyPrefix)HOME=\(quotedPath) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
         case .claude:
-            return "CLAUDE_CONFIG_DIR=\(quotedPath) claude"
+            return "\(proxyPrefix)CLAUDE_CONFIG_DIR=\(quotedPath) claude"
         case .codex:
-            return "CODEX_HOME=\(quotedPath) codex login"
+            return "\(proxyPrefix)CODEX_HOME=\(quotedPath) codex login"
         }
     }
 }

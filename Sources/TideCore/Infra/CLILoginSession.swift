@@ -87,6 +87,7 @@ public struct CLILoginCommandSpec: Equatable, Sendable {
 
     public static func resolve(
         for account: AccountIdentity,
+        proxyURL: String? = nil,
         fileAccess: FileAccessing = LocalFileAccessor(),
         environment: EnvironmentReading = ProcessEnvironmentReader()
     ) -> CLILoginCommandSpec? {
@@ -101,12 +102,14 @@ public struct CLILoginCommandSpec: Equatable, Sendable {
         }
 
         let workDir = isolatedPath ?? FileManager.default.temporaryDirectory.path
+        let proxyEnv = ProxyConfiguration.environmentOverrides(for: proxyURL)
 
         switch account.provider {
         case .antigravity:
             let provider = AntigravityProvider(fileAccess: fileAccess, environment: environment)
             guard let cli = provider.resolveCLIPath() else { return nil }
-            var env: [String: String] = ["AGY_CLI_DISABLE_AUTO_UPDATE": "true"]
+            var env = proxyEnv
+            env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
             if let isolatedPath {
                 env["HOME"] = isolatedPath
                 env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
@@ -128,7 +131,7 @@ public struct CLILoginCommandSpec: Equatable, Sendable {
                 fileAccess: fileAccess,
                 environment: environment
             ) else { return nil }
-            var env: [String: String] = [:]
+            var env = proxyEnv
             if let isolatedPath {
                 env["CLAUDE_CONFIG_DIR"] = isolatedPath
             }
@@ -149,7 +152,7 @@ public struct CLILoginCommandSpec: Equatable, Sendable {
                 fileAccess: fileAccess,
                 environment: environment
             ) else { return nil }
-            var env: [String: String] = [:]
+            var env = proxyEnv
             if let isolatedPath {
                 env["CODEX_HOME"] = isolatedPath
             }
@@ -457,17 +460,58 @@ public final class CLILoginSession: @unchecked Sendable {
         }
     }
 
-    private static func summarizeFailure(exitCode: Int32, output: String) -> String {
-        let lower = output.lowercased()
-        if lower.contains("invalid") && lower.contains("code") {
-            return "验证码无效或已过期，请重新打开登录页再试。"
+    public static func summarizeFailure(exitCode: Int32, output: String) -> String {
+        let nonURLLines = output
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in
+                !line.isEmpty
+                    && !line.hasPrefix("https://accounts.google.com/")
+                    && !line.hasPrefix("https://claude.ai/")
+                    && !line.hasPrefix("https://auth.openai.com/")
+            }
+
+        let errorLines = nonURLLines.filter { line in
+            let l = line.lowercased()
+            return l.hasPrefix("error:") || l.contains("failed") || l.contains("invalid") || l.contains("mismatch") || l.contains("eof")
         }
-        if lower.contains("eof") || lower.contains("timeout") || lower.contains("connection") {
-            return "登录网络连接中断，请检查网络或代理后重试。"
+        let diagnosticText = (errorLines.isEmpty ? nonURLLines : errorLines).joined(separator: "\n")
+        let lower = diagnosticText.lowercased()
+        let rawDetail = sanitizeDetail(errorLines.last ?? nonURLLines.last)
+
+        let summary: String
+        if lower.contains("state mismatch") {
+            summary = "回调链接与本次会话不匹配，请粘贴当前页面显示的验证码或点击「重试」。"
+        } else if lower.contains("invalid_grant") || lower.contains("malformed auth code") || (lower.contains("invalid") && lower.contains("code")) {
+            summary = "验证码无效或已过期，请点击「重试」获取新链接。"
+        } else if lower.contains("address already in use") || lower.contains("1455") {
+            summary = "本地回调端口 1455 被占用，请关闭其他正在登录的 Codex 进程后重试。"
+        } else if lower.contains("eof") || lower.contains("timeout") || lower.contains("timed out") || lower.contains("connection") || lower.contains("tls") {
+            summary = "登录网络连接中断，可在下方或「通用与安全」中配置代理（如 http://127.0.0.1:7890）后重试。"
+        } else {
+            summary = "登录未完成（exit \(exitCode)），请重试。"
         }
-        if lower.contains("address already in use") || lower.contains("1455") {
-            return "本地回调端口 1455 被占用，请关闭其他正在登录的 Codex 进程后重试。"
+
+        if let rawDetail, !rawDetail.isEmpty {
+            return "\(summary)\n详情：\(rawDetail)"
         }
-        return "登录未完成（exit \(exitCode)），请重试。"
+        return summary
+    }
+
+    private static func sanitizeDetail(_ line: String?) -> String? {
+        guard var text = line?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        // Strip query parameters from any URLs so OAuth codes/states never appear in error text.
+        if let regex = try? NSRegularExpression(pattern: #"(https?://[^\s"']+?)\?[^\s"']+"#) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "$1?...")
+        }
+        if text.count > 160 {
+            text = String(text.prefix(160)) + "…"
+        }
+        return text
     }
 }

@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var copiedAccountID: UUID?
     @State private var copiedLoginURL = false
     @State private var verificationCode: String = ""
+    @State private var proxyDraft: String = ""
+    @State private var proxySavedFeedback = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -47,8 +49,17 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 520, height: 470)
+        .frame(width: 520, height: 520)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            proxyDraft = appState.preferences.proxyURL
+            appState.refreshDetectedLocalProxy()
+        }
+        .onChange(of: appState.preferences.proxyURL) { _, newValue in
+            if proxyDraft != newValue {
+                proxyDraft = newValue
+            }
+        }
         .sheet(item: $addAccountProvider) { initialProvider in
             AddAccountSheet(initialProvider: initialProvider) { newAccount, secretToken, startLogin in
                 appState.addAccount(
@@ -157,6 +168,7 @@ struct SettingsView: View {
             HStack(spacing: 6) {
                 if shouldShowBrowserLoginButton(for: account) {
                     let isLoggingIn = appState.activeBrowserLogin?.accountID == account.id
+                        && appState.activeBrowserLogin?.isInProgress == true
                     Button(isLoggingIn ? "登录中…" : "浏览器登录") {
                         verificationCode = ""
                         copiedLoginURL = false
@@ -306,19 +318,36 @@ struct SettingsView: View {
                 }
 
             case .failed(let message):
-                HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(message)
                         .font(.system(size: 11.5))
                         .foregroundStyle(TideTheme.fillColor(for: .low, colorScheme: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("重试") {
-                        verificationCode = ""
-                        appState.startBrowserLogin(for: account)
+                        .textSelection(.enabled)
+
+                    HStack(spacing: 8) {
+                        if appState.preferences.proxyURL.isEmpty,
+                           let detected = appState.detectedLocalProxy {
+                            Button("使用本机代理（\(detected.replacingOccurrences(of: "http://", with: ""))）重试") {
+                                verificationCode = ""
+                                proxyDraft = detected
+                                appState.applyProxyAndRetryLogin(proxyURL: detected, account: account)
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+
+                        Spacer()
+
+                        Button("重试") {
+                            verificationCode = ""
+                            appState.startBrowserLogin(for: account)
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .font(.system(size: 11, weight: .medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
             }
         }
@@ -536,6 +565,70 @@ struct SettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
+                    Text("网络代理")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 4)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            TextField("", text: $proxyDraft, prompt: Text("留空直连，或填入 http://127.0.0.1:7890"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .onSubmit {
+                                    saveProxyDraft()
+                                }
+
+                            if let detected = appState.detectedLocalProxy,
+                               proxyDraft.trimmingCharacters(in: .whitespacesAndNewlines) != detected {
+                                Button("填入检测值") {
+                                    proxyDraft = detected
+                                    saveProxyDraft()
+                                }
+                                .font(.system(size: 11, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+
+                            Button(proxySavedFeedback ? "已应用" : "应用") {
+                                saveProxyDraft()
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text(proxyHelperText)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !appState.preferences.proxyURL.isEmpty {
+                                Spacer()
+                                Button("恢复直连") {
+                                    proxyDraft = ""
+                                    saveProxyDraft()
+                                }
+                                .font(.system(size: 11))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(cardFillColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(cardBorderColor, lineWidth: 0.5)
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 7) {
                     Text("凭证与隐私边界")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -587,6 +680,22 @@ struct SettingsView: View {
             get: { appState.preferences.accounts.first(where: { $0.id == id })?.alias ?? "" },
             set: { appState.renameAccount(id: id, alias: $0) }
         )
+    }
+
+    private var proxyHelperText: String {
+        if let detected = appState.detectedLocalProxy {
+            return "检测到本机代理 \(detected)。使用 FlClash / Clash TUN 模式若出现 EOF 中断，填写本地 HTTP 代理可同时作用于登录与额度刷新。"
+        }
+        return "支持 http:// 或 socks5:// 代理地址；填写后同时作用于浏览器登录与各厂商额度刷新。"
+    }
+
+    private func saveProxyDraft() {
+        appState.updateProxyURL(proxyDraft)
+        proxySavedFeedback = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            proxySavedFeedback = false
+        }
     }
 
     private func copyLoginCommand(for account: AccountIdentity) {

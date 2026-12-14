@@ -83,9 +83,55 @@ struct CLILoginTests {
         #expect(claudeSpec?.acceptsCodeInput == true)
 
         let codexAcc = AccountIdentity(provider: .codex, alias: "公司", source: .isolatedProfile(path: "/tmp/codex-2"))
-        let codexSpec = CLILoginCommandSpec.resolve(for: codexAcc, fileAccess: files, environment: env)
+        let codexSpec = CLILoginCommandSpec.resolve(
+            for: codexAcc,
+            proxyURL: "127.0.0.1:7890",
+            fileAccess: files,
+            environment: env
+        )
         #expect(codexSpec?.arguments == ["login"])
         #expect(codexSpec?.environmentOverrides["CODEX_HOME"] == "/tmp/codex-2")
+        #expect(codexSpec?.environmentOverrides["HTTPS_PROXY"] == "http://127.0.0.1:7890")
         #expect(codexSpec?.usesPTY == true)
+    }
+
+    @Test("summarizeFailure ignores URL text, classifies state mismatch/invalid_grant/EOF, and redacts query strings")
+    func summarizeFailureDiagnostics() {
+        // Random OAuth URL containing 'eof' must NOT trigger false network EOF message when real error is state mismatch.
+        let stateMismatchOut = """
+        Open this URL in a browser to sign in with Google:
+          https://accounts.google.com/o/oauth2/auth?state=abcEOF123&code_challenge=xyz
+        Paste the authorization code (or full callback URL) and press Enter:
+        Error: oauth callback state mismatch
+        """
+        let msg1 = CLILoginSession.summarizeFailure(exitCode: 1, output: stateMismatchOut)
+        #expect(msg1.contains("回调链接与本次会话不匹配"))
+        #expect(msg1.contains("oauth callback state mismatch"))
+        #expect(!msg1.contains("abcEOF123"))
+
+        let invalidGrantOut = """
+        Error: token exchange failed: oauth2: "invalid_grant" "Malformed auth code."
+        """
+        let msg2 = CLILoginSession.summarizeFailure(exitCode: 1, output: invalidGrantOut)
+        #expect(msg2.contains("验证码无效或已过期"))
+        #expect(msg2.contains("invalid_grant"))
+
+        let networkEOFOut = """
+        Error: Post "https://oauth2.googleapis.com/token?code=secret123": EOF
+        """
+        let msg3 = CLILoginSession.summarizeFailure(exitCode: 1, output: networkEOFOut)
+        #expect(msg3.contains("网络"))
+        #expect(msg3.contains("http://127.0.0.1:7890"))
+        #expect(!msg3.contains("secret123"))
+    }
+
+    @Test("ProxyConfiguration normalizes host:port and builds environment overrides")
+    func proxyNormalization() {
+        #expect(ProxyConfiguration.normalizedURLString("  ") == nil)
+        #expect(ProxyConfiguration.normalizedURLString("127.0.0.1:7890") == "http://127.0.0.1:7890")
+        #expect(ProxyConfiguration.normalizedURLString("socks5://127.0.0.1:7891") == "socks5://127.0.0.1:7891")
+        let env = ProxyConfiguration.environmentOverrides(for: "127.0.0.1:7890")
+        #expect(env["HTTPS_PROXY"] == "http://127.0.0.1:7890")
+        #expect(env["HTTP_PROXY"] == "http://127.0.0.1:7890")
     }
 }

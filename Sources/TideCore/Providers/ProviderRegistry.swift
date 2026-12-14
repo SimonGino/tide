@@ -11,11 +11,15 @@ public struct ProviderRegistry: Sendable {
         self.adapters = map
     }
 
-    public static func live(allowClaudeKeychainRead: Bool = false) -> ProviderRegistry {
-        ProviderRegistry(adapters: [
-            AntigravityProvider(),
-            CodexProvider(),
-            ClaudeProvider(allowForeignKeychainRead: allowClaudeKeychainRead)
+    public static func live(
+        allowClaudeKeychainRead: Bool = false,
+        proxyURL: String? = nil
+    ) -> ProviderRegistry {
+        let http = URLSessionHTTPClient(proxyURL: proxyURL)
+        return ProviderRegistry(adapters: [
+            AntigravityProvider(proxyURL: proxyURL),
+            CodexProvider(http: http),
+            ClaudeProvider(http: http, allowForeignKeychainRead: allowClaudeKeychainRead)
         ])
     }
 

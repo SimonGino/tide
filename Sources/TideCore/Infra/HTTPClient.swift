@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum HTTPMethod: String, Sendable {
@@ -66,11 +67,140 @@ public protocol HTTPClient: Sendable {
     func send(_ request: HTTPRequest) async throws -> HTTPResponse
 }
 
+public enum ProxyConfiguration {
+    public static func normalizedURLString(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("://") {
+            return trimmed
+        }
+        return "http://\(trimmed)"
+    }
+
+    public static func environmentOverrides(for rawProxy: String?) -> [String: String] {
+        guard let urlStr = normalizedURLString(rawProxy),
+              let url = URL(string: urlStr),
+              url.host != nil else {
+            return [:]
+        }
+        return [
+            "HTTP_PROXY": urlStr,
+            "HTTPS_PROXY": urlStr,
+            "ALL_PROXY": urlStr,
+            "http_proxy": urlStr,
+            "https_proxy": urlStr,
+            "all_proxy": urlStr
+        ]
+    }
+
+    public static func makeSession(proxyURL rawProxy: String?) -> URLSession {
+        guard let urlStr = normalizedURLString(rawProxy),
+              let url = URL(string: urlStr),
+              let host = url.host,
+              let port = url.port else {
+            return .shared
+        }
+        let config = URLSessionConfiguration.ephemeral
+        let scheme = (url.scheme ?? "http").lowercased()
+        if scheme.hasPrefix("socks") {
+            config.connectionProxyDictionary = [
+                kCFNetworkProxiesSOCKSEnable as String: true,
+                kCFNetworkProxiesSOCKSProxy as String: host,
+                kCFNetworkProxiesSOCKSPort as String: port
+            ]
+        } else {
+            config.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: host,
+                kCFNetworkProxiesHTTPPort as String: port,
+                kCFNetworkProxiesHTTPSEnable as String: true,
+                kCFNetworkProxiesHTTPSProxy as String: host,
+                kCFNetworkProxiesHTTPSPort as String: port
+            ]
+        }
+        return URLSession(configuration: config)
+    }
+
+    /// Detects an active macOS system proxy or a locally listening proxy port (e.g. FlClash/Clash on 127.0.0.1:7890).
+    public static func detectLocalProxyURL() -> String? {
+        if let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] {
+            if let httpsEnabled = settings[kCFNetworkProxiesHTTPSEnable as String] as? Int,
+               httpsEnabled == 1,
+               let host = settings[kCFNetworkProxiesHTTPSProxy as String] as? String,
+               let port = settings[kCFNetworkProxiesHTTPSPort as String] as? Int,
+               !host.isEmpty, port > 0 {
+                return "http://\(host):\(port)"
+            }
+            if let httpEnabled = settings[kCFNetworkProxiesHTTPEnable as String] as? Int,
+               httpEnabled == 1,
+               let host = settings[kCFNetworkProxiesHTTPProxy as String] as? String,
+               let port = settings[kCFNetworkProxiesHTTPPort as String] as? Int,
+               !host.isEmpty, port > 0 {
+                return "http://\(host):\(port)"
+            }
+            if let socksEnabled = settings[kCFNetworkProxiesSOCKSEnable as String] as? Int,
+               socksEnabled == 1,
+               let host = settings[kCFNetworkProxiesSOCKSProxy as String] as? String,
+               let port = settings[kCFNetworkProxiesSOCKSPort as String] as? Int,
+               !host.isEmpty, port > 0 {
+                return "socks5://\(host):\(port)"
+            }
+        }
+
+        let commonPorts: [UInt16] = [7890, 7897, 6152, 1087, 10808, 10809]
+        for port in commonPorts where isLoopbackPortOpen(port) {
+            return "http://127.0.0.1:\(port)"
+        }
+        return nil
+    }
+
+    private static func isLoopbackPortOpen(_ port: UInt16) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let connectResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if connectResult == 0 {
+            return true
+        }
+        guard errno == EINPROGRESS else { return false }
+
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        guard Darwin.poll(&pfd, 1, 80) > 0, (pfd.revents & Int16(POLLOUT)) != 0 else {
+            return false
+        }
+        var sockErr: Int32 = 0
+        var len = socklen_t(MemoryLayout<Int32>.size)
+        guard Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &sockErr, &len) == 0 else {
+            return false
+        }
+        return sockErr == 0
+    }
+}
+
 public struct URLSessionHTTPClient: HTTPClient {
     private let session: URLSession
 
     public init(session: URLSession = .shared) {
         self.session = session
+    }
+
+    public init(proxyURL: String?) {
+        self.session = ProxyConfiguration.makeSession(proxyURL: proxyURL)
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {

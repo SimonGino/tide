@@ -97,19 +97,22 @@ public struct AntigravityProvider: QuotaProviderAdapter {
     private let environment: EnvironmentReading
     private let clock: ClockProviding
     private let retryDelayNanoseconds: UInt64
+    private let proxyURL: String?
 
     public init(
         processRunner: ProcessRunning = LocalProcessRunner(),
         fileAccess: FileAccessing = LocalFileAccessor(),
         environment: EnvironmentReading = ProcessEnvironmentReader(),
         clock: ClockProviding = SystemClock(),
-        retryDelayNanoseconds: UInt64 = 400_000_000
+        retryDelayNanoseconds: UInt64 = 400_000_000,
+        proxyURL: String? = nil
     ) {
         self.processRunner = processRunner
         self.fileAccess = fileAccess
         self.environment = environment
         self.clock = clock
         self.retryDelayNanoseconds = retryDelayNanoseconds
+        self.proxyURL = proxyURL
     }
 
     public func resolveCLIPath() -> String? {
@@ -142,9 +145,8 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             )
         }
 
-        var envOverrides: [String: String] = [
-            "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
-        ]
+        var envOverrides = ProxyConfiguration.environmentOverrides(for: proxyURL)
+        envOverrides["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         switch account.source {
         case .systemDefault:
             break

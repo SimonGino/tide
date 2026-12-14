@@ -15,6 +15,15 @@ struct ActiveBrowserLogin: Equatable {
     let provider: ProviderID
     let alias: String
     var phase: Phase
+
+    var isInProgress: Bool {
+        switch phase {
+        case .starting, .awaitingBrowser, .submitting:
+            return true
+        case .failed:
+            return false
+        }
+    }
 }
 
 @MainActor
@@ -25,6 +34,7 @@ final class TideAppState {
     var isRefreshing: Bool = false
     var lastUpdated: Date?
     var activeBrowserLogin: ActiveBrowserLogin?
+    var detectedLocalProxy: String?
 
     private let store: AccountStore
     private let keychain: KeychainAccessing
@@ -81,17 +91,31 @@ final class TideAppState {
 
     func loginCommand(for account: AccountIdentity) -> String? {
         let agyPath = AntigravityProvider().resolveCLIPath() ?? "agy"
-        return ProfileLoginCommand.command(for: account, agyPath: agyPath)
+        return ProfileLoginCommand.command(
+            for: account,
+            agyPath: agyPath,
+            proxyURL: preferences.proxyURL
+        )
     }
 
     func canStartBrowserLogin(for account: AccountIdentity) -> Bool {
-        CLILoginCommandSpec.resolve(for: account) != nil
+        CLILoginCommandSpec.resolve(for: account, proxyURL: preferences.proxyURL) != nil
+    }
+
+    func refreshDetectedLocalProxy() {
+        Task.detached(priority: .utility) {
+            let detected = ProxyConfiguration.detectLocalProxyURL()
+            await MainActor.run { [weak self] in
+                self?.detectedLocalProxy = detected
+            }
+        }
     }
 
     func startBrowserLogin(for account: AccountIdentity) {
         cancelBrowserLogin()
+        refreshDetectedLocalProxy()
 
-        guard let spec = CLILoginCommandSpec.resolve(for: account) else {
+        guard let spec = CLILoginCommandSpec.resolve(for: account, proxyURL: preferences.proxyURL) else {
             activeBrowserLogin = ActiveBrowserLogin(
                 accountID: account.id,
                 provider: account.provider,
@@ -164,8 +188,12 @@ final class TideAppState {
         let loaded = await store.load()
         preferences = loaded
         coordinator = QuotaRefreshCoordinator(
-            registry: ProviderRegistry.live(allowClaudeKeychainRead: loaded.allowClaudeKeychainRead)
+            registry: ProviderRegistry.live(
+                allowClaudeKeychainRead: loaded.allowClaudeKeychainRead,
+                proxyURL: loaded.proxyURL
+            )
         )
+        refreshDetectedLocalProxy()
         snapshots = await coordinator.currentSnapshots(for: loaded.accounts)
         await refreshNow(manual: true)
         restartPollingLoop()
@@ -304,11 +332,35 @@ final class TideAppState {
 
     func updateClaudeKeychainConsent(_ allowed: Bool) {
         preferences.allowClaudeKeychainRead = allowed
-        coordinator = QuotaRefreshCoordinator(
-            registry: ProviderRegistry.live(allowClaudeKeychainRead: allowed)
-        )
+        rebuildCoordinator()
         persistPreferences()
         Task { await refreshNow(manual: true) }
+    }
+
+    func updateProxyURL(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = ProxyConfiguration.normalizedURLString(trimmed) ?? ""
+        preferences.proxyURL = normalized
+        rebuildCoordinator()
+        persistPreferences()
+        Task { await refreshNow(manual: true) }
+    }
+
+    func applyProxyAndRetryLogin(proxyURL: String, account: AccountIdentity) {
+        let normalized = ProxyConfiguration.normalizedURLString(proxyURL) ?? ""
+        preferences.proxyURL = normalized
+        rebuildCoordinator()
+        persistPreferences()
+        startBrowserLogin(for: account)
+    }
+
+    private func rebuildCoordinator() {
+        coordinator = QuotaRefreshCoordinator(
+            registry: ProviderRegistry.live(
+                allowClaudeKeychainRead: preferences.allowClaudeKeychainRead,
+                proxyURL: preferences.proxyURL
+            )
+        )
     }
 
     private func persistPreferences() {
