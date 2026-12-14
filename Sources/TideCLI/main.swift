@@ -2,7 +2,7 @@ import Foundation
 import TideCore
 
 public enum TideVersion {
-    public static let current = "0.1.0-dev"
+    public static let current = "0.1.1"
 }
 
 @main
