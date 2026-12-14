@@ -43,6 +43,8 @@ private final class MockFileAccess: FileAccessing, @unchecked Sendable {
 private final class MockProcessRunner: ProcessRunning, @unchecked Sendable {
     var lastEnvOverrides: [String: String] = [:]
     var resultToReturn = ProcessResult(exitCode: 0, stdout: "", stderr: "")
+    var scriptedResults: [ProcessResult] = []
+    private(set) var callCount = 0
 
     func run(
         executablePath: String,
@@ -50,7 +52,11 @@ private final class MockProcessRunner: ProcessRunning, @unchecked Sendable {
         environmentOverrides: [String: String],
         timeout: TimeInterval
     ) async throws -> ProcessResult {
+        callCount += 1
         lastEnvOverrides = environmentOverrides
+        if !scriptedResults.isEmpty {
+            return scriptedResults.removeFirst()
+        }
         return resultToReturn
     }
 }
@@ -147,8 +153,72 @@ struct AntigravityCodexTests {
         )
         let snapshot = await provider.fetch(account: account)
         #expect(runner.lastEnvOverrides["ANTIGRAVITY_CONFIG_DIR"] == "/Users/test/.config/tide-agy-alt")
+        #expect(runner.lastEnvOverrides["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true")
         #expect(snapshot.windows.count == 1)
         #expect(snapshot.tightestPercent == 50.0)
+    }
+
+    @Test("AntigravityProvider retries transient EOF once and succeeds on second attempt")
+    func antigravityTransientEOFRetrySucceeds() async {
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+        let runner = MockProcessRunner()
+        runner.scriptedResults = [
+            ProcessResult(
+                exitCode: 1,
+                stdout: "",
+                stderr: #"Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF"#
+            ),
+            ProcessResult(
+                exitCode: 0,
+                stdout: #"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g5","window":"5h","remaining_fraction":0.85}]}]}}}"#,
+                stderr: ""
+            )
+        ]
+        let provider = AntigravityProvider(
+            processRunner: runner,
+            fileAccess: files,
+            environment: MockEnv(),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000)),
+            retryDelayNanoseconds: 0
+        )
+        let account = AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
+        let snapshot = await provider.fetch(account: account)
+
+        #expect(runner.callCount == 2)
+        #expect(snapshot.windows.count == 1)
+        #expect(Int((snapshot.tightestPercent ?? 0).rounded()) == 85)
+    }
+
+    @Test("AntigravityProvider classifies persistent network EOF instead of opaque exit 1")
+    func antigravityPersistentEOFMessage() async {
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+        let runner = MockProcessRunner()
+        let eofResult = ProcessResult(
+            exitCode: 1,
+            stdout: "",
+            stderr: #"Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF"#
+        )
+        runner.scriptedResults = [eofResult, eofResult]
+
+        let provider = AntigravityProvider(
+            processRunner: runner,
+            fileAccess: files,
+            environment: MockEnv(),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000)),
+            retryDelayNanoseconds: 0
+        )
+        let account = AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
+        let snapshot = await provider.fetch(account: account)
+
+        #expect(runner.callCount == 2)
+        if case .error(let msg, _) = snapshot.state {
+            #expect(msg.contains("EOF"))
+            #expect(!msg.contains("exit 1"))
+        } else {
+            Issue.record("Expected error state, got \(snapshot.state)")
+        }
     }
 
     @Test("CodexUsageMapper parses 5h/7d/30d windows and never mutates auth.json")

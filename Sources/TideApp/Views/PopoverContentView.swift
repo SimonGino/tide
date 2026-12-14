@@ -28,6 +28,7 @@ struct PopoverContentView: View {
                     lowThresholdPercent: lowThresholdPercent,
                     now: now,
                     onSelectAccount: { id in onSelectAccount(group.provider, id) },
+                    onRefresh: onRefresh,
                     onOpenSettings: onOpenSettings
                 )
             }
@@ -93,6 +94,7 @@ private struct ProviderCardView: View {
     let lowThresholdPercent: Double
     let now: Date
     let onSelectAccount: (UUID) -> Void
+    let onRefresh: () -> Void
     let onOpenSettings: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -136,6 +138,7 @@ private struct ProviderCardView: View {
                     snapshot: selected,
                     lowThresholdPercent: lowThresholdPercent,
                     now: now,
+                    onRefresh: onRefresh,
                     onOpenSettings: onOpenSettings
                 )
             }
@@ -198,6 +201,7 @@ private struct AccountMetricsTray: View {
     let snapshot: AccountSnapshot
     let lowThresholdPercent: Double
     let now: Date
+    let onRefresh: () -> Void
     let onOpenSettings: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -278,9 +282,17 @@ private struct AccountMetricsTray: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
         case .error(let msg, _):
-            Text(msg)
-                .font(.system(size: 11.5))
-                .foregroundStyle(TideTheme.fillColor(for: .low, colorScheme: colorScheme))
+            HStack(alignment: .center, spacing: 8) {
+                Text(msg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(TideTheme.fillColor(for: .low, colorScheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("重试", action: onRefresh)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
         case .loaded:
             Text("暂无额度窗口数据")
                 .font(.system(size: 11.5))

@@ -96,17 +96,20 @@ public struct AntigravityProvider: QuotaProviderAdapter {
     private let fileAccess: FileAccessing
     private let environment: EnvironmentReading
     private let clock: ClockProviding
+    private let retryDelayNanoseconds: UInt64
 
     public init(
         processRunner: ProcessRunning = LocalProcessRunner(),
         fileAccess: FileAccessing = LocalFileAccessor(),
         environment: EnvironmentReading = ProcessEnvironmentReader(),
-        clock: ClockProviding = SystemClock()
+        clock: ClockProviding = SystemClock(),
+        retryDelayNanoseconds: UInt64 = 400_000_000
     ) {
         self.processRunner = processRunner
         self.fileAccess = fileAccess
         self.environment = environment
         self.clock = clock
+        self.retryDelayNanoseconds = retryDelayNanoseconds
     }
 
     public func resolveCLIPath() -> String? {
@@ -139,7 +142,9 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             )
         }
 
-        var envOverrides: [String: String] = [:]
+        var envOverrides: [String: String] = [
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true"
+        ]
         switch account.source {
         case .systemDefault:
             break
@@ -158,27 +163,51 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             )
         }
 
-        do {
-            let result = try await processRunner.run(
-                executablePath: cliPath,
-                arguments: ["usage", "--json"],
-                environmentOverrides: envOverrides,
-                timeout: 20.0
-            )
-            guard result.exitCode == 0 else {
-                let errText = (result.stderr.isEmpty ? result.stdout : result.stderr)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if errText.localizedCaseInsensitiveContains("login")
-                    || errText.localizedCaseInsensitiveContains("auth")
-                    || errText.localizedCaseInsensitiveContains("sign in") {
+        let maxAttempts = 2
+        for attempt in 1...maxAttempts {
+            do {
+                let result = try await processRunner.run(
+                    executablePath: cliPath,
+                    arguments: ["usage", "--json"],
+                    environmentOverrides: envOverrides,
+                    timeout: 25.0
+                )
+                if result.exitCode == 0 {
+                    let payload = try AntigravityMapper.map(stdout: result.stdout, now: clock.now())
                     return AccountSnapshot(
                         accountID: account.id,
                         provider: .antigravity,
                         alias: account.alias,
                         source: account.source,
                         isActive: account.isDefaultActive,
-                        state: .authExpired(message: "请运行 agy 重新登录", cached: nil)
+                        state: .loaded(payload)
                     )
+                }
+
+                let errText = (result.stderr.isEmpty ? result.stdout : result.stderr)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if attempt < maxAttempts && Self.isTransientNetworkError(errText) {
+                    if retryDelayNanoseconds > 0 {
+                        try? await Task.sleep(nanoseconds: retryDelayNanoseconds)
+                    }
+                    continue
+                }
+
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .antigravity,
+                    alias: account.alias,
+                    source: account.source,
+                    isActive: account.isDefaultActive,
+                    state: Self.classifyErrorState(exitCode: result.exitCode, output: errText)
+                )
+            } catch let failure as ProviderFailure {
+                if attempt < maxAttempts && failure.kind == .transient {
+                    if retryDelayNanoseconds > 0 {
+                        try? await Task.sleep(nanoseconds: retryDelayNanoseconds)
+                    }
+                    continue
                 }
                 return AccountSnapshot(
                     accountID: account.id,
@@ -186,37 +215,69 @@ public struct AntigravityProvider: QuotaProviderAdapter {
                     alias: account.alias,
                     source: account.source,
                     isActive: account.isDefaultActive,
-                    state: .error(message: "agy usage 执行失败（exit \(result.exitCode)）", cached: nil)
+                    state: .error(message: failure.message, cached: nil)
+                )
+            } catch {
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: .antigravity,
+                    alias: account.alias,
+                    source: account.source,
+                    isActive: account.isDefaultActive,
+                    state: .error(message: error.localizedDescription, cached: nil)
                 )
             }
-
-            let payload = try AntigravityMapper.map(stdout: result.stdout, now: clock.now())
-            return AccountSnapshot(
-                accountID: account.id,
-                provider: .antigravity,
-                alias: account.alias,
-                source: account.source,
-                isActive: account.isDefaultActive,
-                state: .loaded(payload)
-            )
-        } catch let failure as ProviderFailure {
-            return AccountSnapshot(
-                accountID: account.id,
-                provider: .antigravity,
-                alias: account.alias,
-                source: account.source,
-                isActive: account.isDefaultActive,
-                state: .error(message: failure.message, cached: nil)
-            )
-        } catch {
-            return AccountSnapshot(
-                accountID: account.id,
-                provider: .antigravity,
-                alias: account.alias,
-                source: account.source,
-                isActive: account.isDefaultActive,
-                state: .error(message: error.localizedDescription, cached: nil)
-            )
         }
+
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: .antigravity,
+            alias: account.alias,
+            source: account.source,
+            isActive: account.isDefaultActive,
+            state: .error(message: "Antigravity 额度查询失败", cached: nil)
+        )
+    }
+
+    static func isTransientNetworkError(_ output: String) -> Bool {
+        let lower = output.lowercased()
+        let markers = [
+            "eof",
+            "connection reset",
+            "broken pipe",
+            "timeout",
+            "timed out",
+            "tls handshake",
+            "dial tcp",
+            "network is unreachable",
+            "temporary failure",
+            "502",
+            "503",
+            "504"
+        ]
+        return markers.contains { lower.contains($0) }
+    }
+
+    static func classifyErrorState(exitCode: Int32, output: String) -> AccountLoadState {
+        let lower = output.lowercased()
+        if lower.contains("login")
+            || lower.contains("unauthenticated")
+            || lower.contains("sign in")
+            || lower.contains("not authenticated")
+            || lower.contains("api key") {
+            return .authExpired(message: "请运行 agy 重新登录", cached: nil)
+        }
+        if lower.contains("429")
+            || lower.contains("rate limit")
+            || lower.contains("too many requests") {
+            return .rateLimited(retryAt: nil, cached: nil)
+        }
+        if lower.contains("unknown command") || lower.contains("flag provided but not defined") {
+            return .error(message: "请升级 agy CLI 至 v1.5.22 及以上", cached: nil)
+        }
+        if isTransientNetworkError(output) {
+            return .error(message: "Antigravity 网络连接中断（EOF），请重试", cached: nil)
+        }
+        return .error(message: "agy usage 执行失败（exit \(exitCode)）", cached: nil)
     }
 }

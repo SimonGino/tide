@@ -68,6 +68,8 @@ public struct LocalProcessRunner: ProcessRunning {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executablePath)
                 process.arguments = arguments
+                process.currentDirectoryURL = FileManager.default.temporaryDirectory
+                process.standardInput = FileHandle.nullDevice
 
                 var env = ProcessInfo.processInfo.environment
                 for (k, v) in environmentOverrides {
@@ -82,12 +84,16 @@ public struct LocalProcessRunner: ProcessRunning {
 
                 let lock = NSLock()
                 var finished = false
+                var timedOut = false
 
                 let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
                 timer.schedule(deadline: .now() + timeout)
                 timer.setEventHandler {
                     lock.lock()
                     let shouldKill = !finished
+                    if shouldKill {
+                        timedOut = true
+                    }
                     lock.unlock()
                     if shouldKill, process.isRunning {
                         process.terminate()
@@ -126,7 +132,13 @@ public struct LocalProcessRunner: ProcessRunning {
 
                 lock.lock()
                 finished = true
+                let didTimeout = timedOut
                 lock.unlock()
+
+                if didTimeout {
+                    continuation.resume(throwing: ProviderFailure(.transient, "命令执行超时（\(Int(timeout))s），请重试"))
+                    return
+                }
 
                 let stdout = String(data: outBox.get(), encoding: .utf8) ?? ""
                 let stderr = String(data: errBox.get(), encoding: .utf8) ?? ""
