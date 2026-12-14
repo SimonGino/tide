@@ -5,6 +5,7 @@ import TideCore
 struct SettingsView: View {
     @Bindable var appState: TideAppState
     @State private var addAccountProvider: ProviderID?
+    @State private var copiedAccountID: UUID?
 
     var body: some View {
         TabView {
@@ -18,7 +19,7 @@ struct SettingsView: View {
                     Label("通用与安全", systemImage: "slider.horizontal.3")
                 }
         }
-        .frame(width: 480, height: 420)
+        .frame(width: 510, height: 440)
         .sheet(item: $addAccountProvider) { initialProvider in
             AddAccountSheet(initialProvider: initialProvider) { newAccount, secretToken in
                 appState.addAccount(newAccount, secretToken: secretToken)
@@ -56,22 +57,44 @@ struct SettingsView: View {
                             Spacer(minLength: 8)
 
                             if account.source == .systemDefault {
-                                Text("本机默认")
+                                Text(statusBadgeText(for: account))
                                     .font(.system(size: 10.5, weight: .medium))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(Capsule().fill(Color.secondary.opacity(0.12)))
                                     .foregroundStyle(.secondary)
                             } else {
-                                Button(role: .destructive) {
-                                    appState.removeAccount(id: account.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    if appState.loginCommand(for: account) != nil {
+                                        Button("终端登录") {
+                                            appState.launchTerminalLogin(for: account)
+                                        }
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .help("在终端中以独立隔离目录登录该账号")
+
+                                        Button {
+                                            copyLoginCommand(for: account)
+                                        } label: {
+                                            Image(systemName: copiedAccountID == account.id ? "checkmark" : "doc.on.doc")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(copiedAccountID == account.id ? .green : .secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("复制独立目录登录命令")
+                                    }
+
+                                    Button(role: .destructive) {
+                                        appState.removeAccount(id: account.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("移除该账号")
                                 }
-                                .buttonStyle(.plain)
-                                .help("移除该账号")
                             }
                         }
                         .padding(.vertical, 3)
@@ -107,6 +130,17 @@ struct SettingsView: View {
     private var generalTab: some View {
         Form {
             Section("轮询与显示") {
+                Toggle(
+                    "自动隐藏未配置的默认厂商",
+                    isOn: Binding(
+                        get: { appState.preferences.hideUnconfiguredAccounts },
+                        set: { appState.updateHideUnconfiguredAccounts($0) }
+                    )
+                )
+                Text("开启后，本机未订阅/未登录的默认厂商不会占用菜单栏弹窗空间；手动添加的账号以及过期/报错提醒始终保留展示。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
                 Picker("自动刷新间隔", selection: Binding(
                     get: { appState.preferences.refreshIntervalSeconds },
                     set: { appState.updateRefreshInterval($0) }
@@ -167,6 +201,39 @@ struct SettingsView: View {
             get: { appState.preferences.accounts.first(where: { $0.id == id })?.alias ?? "" },
             set: { appState.renameAccount(id: id, alias: $0) }
         )
+    }
+
+    private func copyLoginCommand(for account: AccountIdentity) {
+        guard let cmd = appState.loginCommand(for: account) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        copiedAccountID = account.id
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if copiedAccountID == account.id {
+                copiedAccountID = nil
+            }
+        }
+    }
+
+    private func statusBadgeText(for account: AccountIdentity) -> String {
+        guard let snap = appState.snapshot(for: account.id) else {
+            return "本机默认"
+        }
+        switch snap.state {
+        case .loaded:
+            return "已连接"
+        case .unconfigured:
+            return "未登录"
+        case .authExpired:
+            return "需重登"
+        case .rateLimited:
+            return "限流中"
+        case .error:
+            return "异常"
+        case .idle, .loading:
+            return "本机默认"
+        }
     }
 
     private func sourceDescription(_ source: AccountSource) -> String {
@@ -287,9 +354,9 @@ private struct AddAccountSheet: View {
 
     private var isolatedLoginTip: String {
         switch provider {
-        case .claude: "添加后在终端执行：CLAUDE_CONFIG_DIR=<目录> claude 完成登录。"
-        case .codex: "添加后在终端执行：CODEX_HOME=<目录> codex login 完成登录。"
-        case .antigravity: "添加后在终端执行：ANTIGRAVITY_CONFIG_DIR=<目录> agy 完成登录。"
+        case .claude: "保存后点击该账号右侧「终端登录」，或执行：CLAUDE_CONFIG_DIR=<目录> claude"
+        case .codex: "保存后点击该账号右侧「终端登录」，或执行：CODEX_HOME=<目录> codex login"
+        case .antigravity: "保存后点击该账号右侧「终端登录」，或执行：HOME=<目录> AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login"
         }
     }
 

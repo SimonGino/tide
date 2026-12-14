@@ -152,10 +152,46 @@ struct AntigravityCodexTests {
             source: .isolatedProfile(path: "~/.config/tide-agy-alt")
         )
         let snapshot = await provider.fetch(account: account)
-        #expect(runner.lastEnvOverrides["ANTIGRAVITY_CONFIG_DIR"] == "/Users/test/.config/tide-agy-alt")
+        #expect(runner.lastEnvOverrides["HOME"] == "/Users/test/.config/tide-agy-alt")
+        #expect(runner.lastEnvOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1")
         #expect(runner.lastEnvOverrides["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true")
         #expect(snapshot.windows.count == 1)
         #expect(snapshot.tightestPercent == 50.0)
+    }
+
+    @Test("AntigravityProvider classifies unsigned isolated profile as authExpired and unsigned default as unconfigured")
+    func antigravityUnsignedClassification() async {
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+        let runner = MockProcessRunner()
+        runner.resultToReturn = ProcessResult(
+            exitCode: 1,
+            stdout: "",
+            stderr: "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in."
+        )
+        let provider = AntigravityProvider(
+            processRunner: runner,
+            fileAccess: files,
+            environment: MockEnv(),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000)),
+            retryDelayNanoseconds: 0
+        )
+
+        let defaultAcc = AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
+        let defaultSnap = await provider.fetch(account: defaultAcc)
+        if case .unconfigured = defaultSnap.state {
+            // ok
+        } else {
+            Issue.record("Expected unconfigured for unsigned default agy, got \(defaultSnap.state)")
+        }
+
+        let isolatedAcc = AccountIdentity(provider: .antigravity, alias: "备用", source: .isolatedProfile(path: "/tmp/agy-alt"))
+        let isolatedSnap = await provider.fetch(account: isolatedAcc)
+        if case .authExpired(let msg, _) = isolatedSnap.state {
+            #expect(msg.contains("终端登录"))
+        } else {
+            Issue.record("Expected authExpired for unsigned isolated agy, got \(isolatedSnap.state)")
+        }
     }
 
     @Test("AntigravityProvider retries transient EOF once and succeeds on second attempt")

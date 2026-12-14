@@ -100,4 +100,69 @@ struct DomainTests {
         let reloaded = await store.load()
         #expect(reloaded == updated)
     }
+
+    @Test("shouldHideInPopover hides only unconfigured default accounts when enabled")
+    func popoverHideUnconfiguredRule() {
+        let defaultUnconfigured = AccountSnapshot(
+            accountID: UUID(),
+            provider: .claude,
+            alias: "主力",
+            source: .systemDefault,
+            state: .unconfigured(hint: "missing")
+        )
+        let customUnconfigured = AccountSnapshot(
+            accountID: UUID(),
+            provider: .claude,
+            alias: "备用",
+            source: .isolatedProfile(path: "/tmp/claude-alt"),
+            state: .unconfigured(hint: "missing")
+        )
+        let defaultExpired = AccountSnapshot(
+            accountID: UUID(),
+            provider: .claude,
+            alias: "主力",
+            source: .systemDefault,
+            state: .authExpired(message: "expired", cached: nil)
+        )
+
+        #expect(defaultUnconfigured.shouldHideInPopover(hideUnconfigured: true) == true)
+        #expect(defaultUnconfigured.shouldHideInPopover(hideUnconfigured: false) == false)
+        #expect(customUnconfigured.shouldHideInPopover(hideUnconfigured: true) == false)
+        #expect(defaultExpired.shouldHideInPopover(hideUnconfigured: true) == false)
+    }
+
+    @Test("TidePreferences decodes legacy JSON without hideUnconfiguredAccounts defaulting to true")
+    func legacyPreferencesDecoding() throws {
+        let legacyJSON = Data("""
+        {
+          "accounts": [],
+          "allowClaudeKeychainRead": true,
+          "lowThresholdPercent": 20,
+          "refreshIntervalSeconds": 600,
+          "selectedAccountByProvider": []
+        }
+        """.utf8)
+        let prefs = try JSONDecoder().decode(TidePreferences.self, from: legacyJSON)
+        #expect(prefs.hideUnconfiguredAccounts == true)
+        #expect(prefs.allowClaudeKeychainRead == true)
+        #expect(prefs.lowThresholdPercent == 20)
+    }
+
+    @Test("ProfileLoginCommand quotes paths with spaces and uses HOME + file storage for Antigravity")
+    func profileLoginCommandQuoting() {
+        let agyAcc = AccountIdentity(
+            provider: .antigravity,
+            alias: "备用",
+            source: .isolatedProfile(path: "/Users/wqq/Library/Application Support/Tide/profiles/agy-1")
+        )
+        let cmd = ProfileLoginCommand.command(for: agyAcc, agyPath: "/Users/wqq/.local/bin/agy")
+        #expect(cmd == "HOME='/Users/wqq/Library/Application Support/Tide/profiles/agy-1' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 '/Users/wqq/.local/bin/agy' login")
+
+        let codexAcc = AccountIdentity(
+            provider: .codex,
+            alias: "公司",
+            source: .isolatedProfile(path: "/tmp/codex work")
+        )
+        #expect(ProfileLoginCommand.command(for: codexAcc) == "CODEX_HOME='/tmp/codex work' codex login")
+    }
 }

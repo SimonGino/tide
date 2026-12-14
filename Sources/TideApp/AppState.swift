@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import TideCore
@@ -44,6 +45,56 @@ final class TideAppState {
             let list = snapshots.filter { $0.provider == provider }
             guard !list.isEmpty else { return nil }
             return ProviderGroup(provider: provider, accounts: list)
+        }
+    }
+
+    var visibleProviderGroups: [ProviderGroup] {
+        let hideUnconfigured = preferences.hideUnconfiguredAccounts
+        return ProviderID.allCases.compactMap { provider in
+            let list = snapshots.filter {
+                $0.provider == provider && !$0.shouldHideInPopover(hideUnconfigured: hideUnconfigured)
+            }
+            guard !list.isEmpty else { return nil }
+            return ProviderGroup(provider: provider, accounts: list)
+        }
+    }
+
+    func snapshot(for accountID: UUID) -> AccountSnapshot? {
+        snapshots.first(where: { $0.accountID == accountID })
+    }
+
+    func loginCommand(for account: AccountIdentity) -> String? {
+        let agyPath = AntigravityProvider().resolveCLIPath() ?? "agy"
+        return ProfileLoginCommand.command(for: account, agyPath: agyPath)
+    }
+
+    func launchTerminalLogin(for account: AccountIdentity) {
+        guard let cmd = loginCommand(for: account) else { return }
+        let script = """
+        #!/usr/bin/env bash
+        set -e
+        clear
+        echo "=== Tide 独立账号登录：\(account.provider.displayName)（\(account.alias)） ==="
+        echo "执行命令：\(cmd)"
+        echo ""
+        \(cmd)
+        echo ""
+        echo "登录完成后，请回到菜单栏 Tide 点击刷新即可查看独立额度。"
+        """
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tide-login-\(account.id.uuidString.prefix(8)).command")
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+            if FileManager.default.fileExists(atPath: terminalURL.path) {
+                NSWorkspace.shared.open([scriptURL], withApplicationAt: terminalURL, configuration: NSWorkspace.OpenConfiguration())
+            } else {
+                NSWorkspace.shared.open(scriptURL)
+            }
+        } catch {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cmd, forType: .string)
         }
     }
 
@@ -171,6 +222,11 @@ final class TideAppState {
 
     func updateLowThreshold(_ value: Double) {
         preferences.lowThresholdPercent = value
+        persistPreferences()
+    }
+
+    func updateHideUnconfiguredAccounts(_ hide: Bool) {
+        preferences.hideUnconfiguredAccounts = hide
         persistPreferences()
     }
 

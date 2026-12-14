@@ -23,7 +23,7 @@ struct TideApp: App {
     var body: some Scene {
         MenuBarExtra {
             PopoverContentView(
-                groups: appState.providerGroups,
+                groups: appState.visibleProviderGroups,
                 selectedAccountByProvider: appState.preferences.selectedAccountByProvider,
                 lowThresholdPercent: appState.preferences.lowThresholdPercent,
                 isRefreshing: appState.isRefreshing,

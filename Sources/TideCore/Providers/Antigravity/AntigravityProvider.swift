@@ -150,8 +150,10 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             break
         case .isolatedProfile(let path):
             let expanded = fileAccess.expandPath(path)
-            envOverrides["ANTIGRAVITY_CONFIG_DIR"] = expanded
-            envOverrides["XDG_CONFIG_HOME"] = expanded
+            // agy stores profile data in $HOME/.gemini/antigravity-cli and falls back to shared Keychain
+            // unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 is set.
+            envOverrides["HOME"] = expanded
+            envOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
         case .appKeychain, .externalSwitcher:
             return AccountSnapshot(
                 accountID: account.id,
@@ -200,7 +202,11 @@ public struct AntigravityProvider: QuotaProviderAdapter {
                     alias: account.alias,
                     source: account.source,
                     isActive: account.isDefaultActive,
-                    state: Self.classifyErrorState(exitCode: result.exitCode, output: errText)
+                    state: Self.classifyErrorState(
+                        exitCode: result.exitCode,
+                        output: errText,
+                        source: account.source
+                    )
                 )
             } catch let failure as ProviderFailure {
                 if attempt < maxAttempts && failure.kind == .transient {
@@ -258,14 +264,22 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         return markers.contains { lower.contains($0) }
     }
 
-    static func classifyErrorState(exitCode: Int32, output: String) -> AccountLoadState {
+    static func classifyErrorState(
+        exitCode: Int32,
+        output: String,
+        source: AccountSource = .systemDefault
+    ) -> AccountLoadState {
         let lower = output.lowercased()
         if lower.contains("login")
             || lower.contains("unauthenticated")
             || lower.contains("sign in")
+            || lower.contains("not signed in")
             || lower.contains("not authenticated")
             || lower.contains("api key") {
-            return .authExpired(message: "请运行 agy 重新登录", cached: nil)
+            if case .isolatedProfile = source {
+                return .authExpired(message: "该独立账号尚未登录，请在设置中点击「终端登录」", cached: nil)
+            }
+            return .unconfigured(hint: "尚未登录 agy CLI（运行 agy login 完成登录）")
         }
         if lower.contains("429")
             || lower.contains("rate limit")

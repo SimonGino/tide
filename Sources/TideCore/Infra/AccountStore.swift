@@ -3,6 +3,7 @@ import Foundation
 public struct TidePreferences: Codable, Equatable, Sendable {
     public var accounts: [AccountIdentity]
     public var allowClaudeKeychainRead: Bool
+    public var hideUnconfiguredAccounts: Bool
     public var lowThresholdPercent: Double
     public var refreshIntervalSeconds: Int
     public var selectedAccountByProvider: [ProviderID: UUID]
@@ -10,15 +11,37 @@ public struct TidePreferences: Codable, Equatable, Sendable {
     public init(
         accounts: [AccountIdentity] = AccountIdentity.defaultAccounts(),
         allowClaudeKeychainRead: Bool = false,
+        hideUnconfiguredAccounts: Bool = true,
         lowThresholdPercent: Double = 15.0,
         refreshIntervalSeconds: Int = 300,
         selectedAccountByProvider: [ProviderID: UUID] = [:]
     ) {
         self.accounts = accounts
         self.allowClaudeKeychainRead = allowClaudeKeychainRead
+        self.hideUnconfiguredAccounts = hideUnconfiguredAccounts
         self.lowThresholdPercent = lowThresholdPercent
         self.refreshIntervalSeconds = refreshIntervalSeconds
         self.selectedAccountByProvider = selectedAccountByProvider
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case accounts
+        case allowClaudeKeychainRead
+        case hideUnconfiguredAccounts
+        case lowThresholdPercent
+        case refreshIntervalSeconds
+        case selectedAccountByProvider
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.accounts = try container.decodeIfPresent([AccountIdentity].self, forKey: .accounts)
+            ?? AccountIdentity.defaultAccounts()
+        self.allowClaudeKeychainRead = try container.decodeIfPresent(Bool.self, forKey: .allowClaudeKeychainRead) ?? false
+        self.hideUnconfiguredAccounts = try container.decodeIfPresent(Bool.self, forKey: .hideUnconfiguredAccounts) ?? true
+        self.lowThresholdPercent = try container.decodeIfPresent(Double.self, forKey: .lowThresholdPercent) ?? 15.0
+        self.refreshIntervalSeconds = try container.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 300
+        self.selectedAccountByProvider = try container.decodeIfPresent([ProviderID: UUID].self, forKey: .selectedAccountByProvider) ?? [:]
     }
 }
 

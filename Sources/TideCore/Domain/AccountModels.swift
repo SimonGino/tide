@@ -197,6 +197,36 @@ public struct AccountSnapshot: Identifiable, Codable, Equatable, Sendable {
         if minPct <= warningThreshold { return .warning }
         return .normal
     }
+
+    /// Auto-hides unconfigured default providers when enabled, while keeping explicitly added accounts and error/expired states visible.
+    public func shouldHideInPopover(hideUnconfigured: Bool) -> Bool {
+        guard hideUnconfigured else { return false }
+        if case .unconfigured = state, source == .systemDefault {
+            return true
+        }
+        return false
+    }
+}
+
+public enum ProfileLoginCommand {
+    public static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    public static func command(for account: AccountIdentity, agyPath: String = "agy") -> String? {
+        guard case .isolatedProfile(let path) = account.source else { return nil }
+        let expanded = NSString(string: path).expandingTildeInPath
+        let quotedPath = shellQuote(expanded)
+        switch account.provider {
+        case .antigravity:
+            let quotedBin = shellQuote(agyPath)
+            return "HOME=\(quotedPath) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
+        case .claude:
+            return "CLAUDE_CONFIG_DIR=\(quotedPath) claude"
+        case .codex:
+            return "CODEX_HOME=\(quotedPath) codex login"
+        }
+    }
 }
 
 public struct ProviderGroup: Identifiable, Equatable, Sendable {

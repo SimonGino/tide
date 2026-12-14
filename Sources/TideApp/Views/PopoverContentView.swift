@@ -21,16 +21,20 @@ struct PopoverContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            ForEach(groups) { group in
-                ProviderCardView(
-                    group: group,
-                    selectedAccountID: selectedAccountByProvider[group.provider],
-                    lowThresholdPercent: lowThresholdPercent,
-                    now: now,
-                    onSelectAccount: { id in onSelectAccount(group.provider, id) },
-                    onRefresh: onRefresh,
-                    onOpenSettings: onOpenSettings
-                )
+            if groups.isEmpty {
+                emptyPopoverCard
+            } else {
+                ForEach(groups) { group in
+                    ProviderCardView(
+                        group: group,
+                        selectedAccountID: selectedAccountByProvider[group.provider],
+                        lowThresholdPercent: lowThresholdPercent,
+                        now: now,
+                        onSelectAccount: { id in onSelectAccount(group.provider, id) },
+                        onRefresh: onRefresh,
+                        onOpenSettings: onOpenSettings
+                    )
+                }
             }
 
             Divider()
@@ -85,6 +89,38 @@ struct PopoverContentView: View {
         .padding(.vertical, 12)
         .frame(width: TideTheme.popoverWidth)
         .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var emptyPopoverCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isRefreshing {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在检测本机已登录账号…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("暂无已配置的模型账号")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("已自动隐藏未登录的默认厂商。你可以先登录对应 CLI，或在设置中添加独立账号。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("打开设置", action: onOpenSettings)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(TideTheme.trayBackground(for: colorScheme))
+        )
     }
 }
 
@@ -273,9 +309,17 @@ private struct AccountMetricsTray: View {
                     .controlSize(.mini)
             }
         case .authExpired(let msg, _):
-            Label(msg, systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 11.5))
-                .foregroundStyle(TideTheme.fillColor(for: .warning, colorScheme: colorScheme))
+            HStack(alignment: .center, spacing: 8) {
+                Label(msg, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(TideTheme.fillColor(for: .warning, colorScheme: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("去设置", action: onOpenSettings)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
         case .rateLimited(let retryAt, _):
             let wait = QuotaFormatter.resetCountdown(from: now, to: retryAt) ?? "稍后"
             Text("触发频率限制，请于 \(wait) 后重试")
