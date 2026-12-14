@@ -14,6 +14,8 @@ final class TideAppState {
     private let keychain: KeychainAccessing
     private var coordinator: QuotaRefreshCoordinator
     private var pollingTask: Task<Void, Never>?
+    private var activeRefreshCount = 0
+    private var hasBootstrapped = false
     private let demoMode: Bool
 
     init(
@@ -28,6 +30,13 @@ final class TideAppState {
         self.snapshots = demoMode ? PreviewFixtures.multiAccountSnapshots() : []
         self.lastUpdated = demoMode ? Date() : nil
         self.coordinator = QuotaRefreshCoordinator(registry: ProviderRegistry.live(allowClaudeKeychainRead: false))
+
+        if !demoMode {
+            // Start loading immediately on app launch (independent of popover open/close lifecycle).
+            Task { [weak self] in
+                await self?.bootstrapIfNeeded()
+            }
+        }
     }
 
     var providerGroups: [ProviderGroup] {
@@ -38,8 +47,10 @@ final class TideAppState {
         }
     }
 
-    func bootstrap() async {
-        guard !demoMode else { return }
+    func bootstrapIfNeeded() async {
+        guard !demoMode, !hasBootstrapped else { return }
+        hasBootstrapped = true
+
         let loaded = await store.load()
         preferences = loaded
         coordinator = QuotaRefreshCoordinator(
@@ -55,11 +66,42 @@ final class TideAppState {
             lastUpdated = Date()
             return
         }
+        activeRefreshCount += 1
         isRefreshing = true
-        defer { isRefreshing = false }
-        let updated = await coordinator.refresh(accounts: preferences.accounts, manual: manual)
+        defer {
+            activeRefreshCount = max(0, activeRefreshCount - 1)
+            isRefreshing = activeRefreshCount > 0
+        }
+
+        let accountsToRefresh = preferences.accounts
+        let updated = await coordinator.refresh(
+            accounts: accountsToRefresh,
+            manual: manual,
+            onUpdate: { [weak self] singleSnapshot in
+                await MainActor.run {
+                    self?.applyStreamingUpdate(singleSnapshot)
+                }
+            }
+        )
         snapshots = updated
-        lastUpdated = Date()
+        if updated.contains(where: { snapshot in
+            if case .loading = snapshot.state { return false }
+            if case .idle = snapshot.state { return false }
+            return true
+        }) {
+            lastUpdated = Date()
+        }
+    }
+
+    private func applyStreamingUpdate(_ updated: AccountSnapshot) {
+        if let idx = snapshots.firstIndex(where: { $0.accountID == updated.accountID }) {
+            snapshots[idx] = updated
+        } else {
+            snapshots.append(updated)
+        }
+        if case .loaded = updated.state {
+            lastUpdated = Date()
+        }
     }
 
     func selectAccount(provider: ProviderID, id: UUID) {

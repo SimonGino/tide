@@ -4,13 +4,13 @@ import TideCore
 
 struct SettingsView: View {
     @Bindable var appState: TideAppState
-    @State private var showingAddSheet = false
+    @State private var addAccountProvider: ProviderID?
 
     var body: some View {
         TabView {
             accountsTab
                 .tabItem {
-                    Label("多账号管理", systemImage: "person.2")
+                    Label("多账号", systemImage: "person.2")
                 }
 
             generalTab
@@ -18,84 +18,90 @@ struct SettingsView: View {
                     Label("通用与安全", systemImage: "slider.horizontal.3")
                 }
         }
-        .frame(width: 500, height: 390)
-        .sheet(isPresented: $showingAddSheet) {
-            AddAccountSheet { newAccount, secretToken in
+        .frame(width: 480, height: 420)
+        .sheet(item: $addAccountProvider) { initialProvider in
+            AddAccountSheet(initialProvider: initialProvider) { newAccount, secretToken in
                 appState.addAccount(newAccount, secretToken: secretToken)
             }
         }
     }
 
     private var accountsTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("已配置账号（第 1 个默认自动读取本机 CLI，额外账号可独立隔离）")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    showingAddSheet = true
-                } label: {
-                    Label("添加账号", systemImage: "plus")
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+        Form {
+            ForEach(ProviderID.allCases) { provider in
+                let providerAccounts = appState.preferences.accounts
+                    .filter { $0.provider == provider }
+                    .sorted { $0.sortOrder < $1.sortOrder }
 
-            List {
-                ForEach(ProviderID.allCases) { provider in
-                    Section {
-                        let providerAccounts = appState.preferences.accounts
-                            .filter { $0.provider == provider }
-                            .sorted { $0.sortOrder < $1.sortOrder }
+                Section {
+                    ForEach(providerAccounts) { account in
+                        HStack(spacing: 10) {
+                            Toggle("", isOn: bindingForEnabled(account.id))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
 
-                        ForEach(providerAccounts) { account in
-                            HStack(spacing: 10) {
-                                Toggle("", isOn: bindingForEnabled(account.id))
-                                    .labelsHidden()
-                                    .toggleStyle(.checkbox)
+                            VStack(alignment: .leading, spacing: 2) {
+                                TextField("账号别名", text: bindingForAlias(account.id))
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 13, weight: .medium))
 
-                                VStack(alignment: .leading, spacing: 2) {
-                                    TextField("别名", text: bindingForAlias(account.id))
-                                        .textFieldStyle(.plain)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                    Text(sourceDescription(account.source))
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-
-                                Spacer()
-
-                                if account.source != .systemDefault {
-                                    Button(role: .destructive) {
-                                        appState.removeAccount(id: account.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 11.5))
-                                    }
-                                    .buttonStyle(.borderless)
-                                } else {
-                                    Text("本机默认")
-                                        .font(.system(size: 10))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text(sourceDescription(account.source))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
-                            .padding(.vertical, 2)
+
+                            Spacer(minLength: 8)
+
+                            if account.source == .systemDefault {
+                                Text("本机默认")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Button(role: .destructive) {
+                                    appState.removeAccount(id: account.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("移除该账号")
+                            }
                         }
-                    } header: {
-                        HStack(spacing: 6) {
-                            ProviderIconView(provider: provider, size: 13)
-                            Text(provider.displayName)
+                        .padding(.vertical, 3)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        ProviderIconView(provider: provider, size: 14)
+                        Text(provider.displayName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Button {
+                            addAccountProvider = provider
+                        } label: {
+                            Label("添加", systemImage: "plus")
+                                .font(.system(size: 11, weight: .medium))
                         }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
                     }
                 }
             }
+
+            Section {
+                Text("每个厂商默认自动只读本机 CLI 登录作为第 1 个账号；点击对应厂商右上角「+ 添加」可接入更多独立目录、Keychain 槽位或 claude-swap 账号。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
         }
+        .formStyle(.grouped)
     }
 
     private var generalTab: some View {
@@ -111,7 +117,7 @@ struct SettingsView: View {
                     Text("15 分钟").tag(900)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("低额度标红阈值")
                         Spacer()
@@ -128,26 +134,25 @@ struct SettingsView: View {
                         step: 1
                     )
                 }
-                Text("注：Antigravity 遵循官方低频建议，仅在启动与手动点击刷新时拉取，不受高频后台轮询影响。")
+                Text("Antigravity 遵循官方低频建议，仅在启动与手动点击刷新时拉取，避免触发限流。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
 
             Section("凭证与隐私边界") {
                 Toggle(
-                    "允许读取 Claude Code 系统 Keychain 凭证（静默模式）",
+                    "允许静默读取 Claude Code 系统 Keychain 凭证",
                     isOn: Binding(
                         get: { appState.preferences.allowClaudeKeychainRead },
                         set: { appState.updateClaudeKeychainConsent($0) }
                     )
                 )
-                Text("默认关闭以避免触发 macOS 密码弹窗；开启后后台仍使用 fail-closed 无弹窗模式读取。")
+                Text("默认关闭以避免触发 macOS 系统密码弹窗；开启后后台仍采用 fail-closed 无弹窗模式读取。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .padding(.vertical, 6)
     }
 
     private func bindingForEnabled(_ id: UUID) -> Binding<Bool> {
@@ -189,7 +194,7 @@ private struct AddAccountSheet: View {
     let onAdd: (AccountIdentity, String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var provider: ProviderID = .claude
+    @State private var provider: ProviderID
     @State private var alias: String = "备用"
     @State private var mode: Mode = .isolatedDir
     @State private var profilePath: String = ""
@@ -197,10 +202,20 @@ private struct AddAccountSheet: View {
     @State private var swapToolPath: String = "/opt/homebrew/bin/cswap"
     @State private var swapSlot: String = "2"
 
+    init(initialProvider: ProviderID, onAdd: @escaping (AccountIdentity, String?) -> Void) {
+        self._provider = State(initialValue: initialProvider)
+        self.onAdd = onAdd
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("添加多账号")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                ProviderIconView(provider: provider, size: 16)
+                Text("添加 \(provider.displayName) 账号")
+                    .font(.headline)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
 
             Form {
                 Picker("模型厂商", selection: $provider) {
@@ -227,7 +242,7 @@ private struct AddAccountSheet: View {
                 switch mode {
                 case .isolatedDir:
                     HStack {
-                        TextField("留空自动创建独立配置目录", text: $profilePath)
+                        TextField("留空自动创建独立目录", text: $profilePath)
                         Button("选择…") { pickFolder() }
                     }
                     Text(isolatedLoginTip)
@@ -235,8 +250,8 @@ private struct AddAccountSheet: View {
                         .foregroundStyle(.secondary)
 
                 case .keychainToken:
-                    SecureField("粘贴 OAuth Access Token（仅存本机 Tide Keychain）", text: $oauthToken)
-                    Text("Token 写入 com.tide.secrets.*，绝不写入明文配置文件或覆盖外部 CLI。")
+                    SecureField("粘贴 OAuth Access Token", text: $oauthToken)
+                    Text("Token 仅存本机 Tide Keychain（com.tide.secrets.*），绝不落盘明文或覆盖外部 CLI。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
@@ -256,9 +271,10 @@ private struct AddAccountSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
         }
-        .padding(16)
-        .frame(width: 440)
+        .frame(width: 440, height: 340)
     }
 
     private var availableModes: [Mode] {
@@ -271,9 +287,9 @@ private struct AddAccountSheet: View {
 
     private var isolatedLoginTip: String {
         switch provider {
-        case .claude: "添加后在终端执行：CLAUDE_CONFIG_DIR=<目录> claude 完成该账号登录。"
-        case .codex: "添加后在终端执行：CODEX_HOME=<目录> codex login 完成该账号登录。"
-        case .antigravity: "添加后在终端执行：ANTIGRAVITY_CONFIG_DIR=<目录> agy 完成该账号登录。"
+        case .claude: "添加后在终端执行：CLAUDE_CONFIG_DIR=<目录> claude 完成登录。"
+        case .codex: "添加后在终端执行：CODEX_HOME=<目录> codex login 完成登录。"
+        case .antigravity: "添加后在终端执行：ANTIGRAVITY_CONFIG_DIR=<目录> agy 完成登录。"
         }
     }
 

@@ -43,8 +43,8 @@ struct TideApp: App {
                     NSApp.terminate(nil)
                 }
             )
-            .task {
-                await appState.bootstrap()
+            .onAppear {
+                Task { await appState.bootstrapIfNeeded() }
             }
         } label: {
             Image(systemName: "water.waves")

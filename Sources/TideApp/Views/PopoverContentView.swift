@@ -27,7 +27,8 @@ struct PopoverContentView: View {
                     selectedAccountID: selectedAccountByProvider[group.provider],
                     lowThresholdPercent: lowThresholdPercent,
                     now: now,
-                    onSelectAccount: { id in onSelectAccount(group.provider, id) }
+                    onSelectAccount: { id in onSelectAccount(group.provider, id) },
+                    onOpenSettings: onOpenSettings
                 )
             }
 
@@ -35,7 +36,7 @@ struct PopoverContentView: View {
                 .opacity(0.5)
                 .padding(.top, 1)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Text("\(QuotaFormatter.relativeUpdatedString(from: lastUpdated, now: now)) · \(totalAccounts) 账号")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -44,23 +45,26 @@ struct PopoverContentView: View {
                 Spacer()
 
                 Button(action: onRefresh) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
-                        .rotationEffect(.degrees(isRefreshing ? 360 : 0))
-                        .animation(
-                            isRefreshing
-                                ? .linear(duration: 0.9).repeatForever(autoreverses: false)
-                                : .default,
-                            value: isRefreshing
-                        )
+                    Group {
+                        if isRefreshing {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                    }
+                    .frame(width: 16, height: 16)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .disabled(isRefreshing)
                 .help("立即刷新 (⌘R)")
 
                 Button(action: onOpenSettings) {
                     Image(systemName: "gearshape")
                         .font(.system(size: 12, weight: .medium))
+                        .frame(width: 16, height: 16)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
@@ -69,6 +73,7 @@ struct PopoverContentView: View {
                 Button(action: onQuit) {
                     Image(systemName: "power")
                         .font(.system(size: 11.5, weight: .medium))
+                        .frame(width: 16, height: 16)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
@@ -78,6 +83,7 @@ struct PopoverContentView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 12)
         .frame(width: TideTheme.popoverWidth)
+        .fixedSize(horizontal: true, vertical: true)
     }
 }
 
@@ -87,6 +93,7 @@ private struct ProviderCardView: View {
     let lowThresholdPercent: Double
     let now: Date
     let onSelectAccount: (UUID) -> Void
+    let onOpenSettings: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -128,7 +135,8 @@ private struct ProviderCardView: View {
                 AccountMetricsTray(
                     snapshot: selected,
                     lowThresholdPercent: lowThresholdPercent,
-                    now: now
+                    now: now,
+                    onOpenSettings: onOpenSettings
                 )
             }
         }
@@ -190,6 +198,7 @@ private struct AccountMetricsTray: View {
     let snapshot: AccountSnapshot
     let lowThresholdPercent: Double
     let now: Date
+    let onOpenSettings: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -248,10 +257,17 @@ private struct AccountMetricsTray: View {
                     .foregroundStyle(.secondary)
             }
         case .unconfigured(let hint):
-            Text(hint)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 8) {
+                Text(hint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("去设置", action: onOpenSettings)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
         case .authExpired(let msg, _):
             Label(msg, systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 11.5))

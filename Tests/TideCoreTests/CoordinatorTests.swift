@@ -115,4 +115,70 @@ struct CoordinatorTests {
         _ = await coordinator.refresh(accounts: [account], manual: true)
         #expect(adapter.callCount == 2)
     }
+
+    @Test("Fast provider streams result before slow provider finishes and deduplicates in-flight fetches")
+    func streamingAndInFlightDedup() async {
+        final class SlowAdapter: QuotaProviderAdapter, @unchecked Sendable {
+            let providerID: ProviderID
+            let delayNs: UInt64
+            let lock = NSLock()
+            private(set) var calls = 0
+
+            init(providerID: ProviderID, delayNs: UInt64) {
+                self.providerID = providerID
+                self.delayNs = delayNs
+            }
+
+            func fetch(account: AccountIdentity) async -> AccountSnapshot {
+                lock.withLock { calls += 1 }
+                if delayNs > 0 {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                }
+                return AccountSnapshot(
+                    accountID: account.id,
+                    provider: providerID,
+                    alias: account.alias,
+                    source: account.source,
+                    isActive: account.isDefaultActive,
+                    state: .loaded(QuotaPayload(
+                        planBadge: nil,
+                        windows: [QuotaWindow(id: "5h", label: "5h", remainingPercent: 80)],
+                        fetchedAt: Date()
+                    ))
+                )
+            }
+        }
+
+        final class EventCollector: @unchecked Sendable {
+            let lock = NSLock()
+            var loadedOrder: [ProviderID] = []
+            func record(_ snap: AccountSnapshot) {
+                if case .loaded = snap.state {
+                    lock.withLock { loadedOrder.append(snap.provider) }
+                }
+            }
+        }
+
+        let fastCodex = SlowAdapter(providerID: .codex, delayNs: 0)
+        let slowAgy = SlowAdapter(providerID: .antigravity, delayNs: 120_000_000)
+        let coordinator = QuotaRefreshCoordinator(
+            registry: ProviderRegistry(adapters: [fastCodex, slowAgy])
+        )
+        let accounts = [
+            AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault),
+            AccountIdentity(provider: .codex, alias: "主力", source: .systemDefault)
+        ]
+        let collector = EventCollector()
+
+        async let firstRun = coordinator.refresh(accounts: accounts, manual: true) { snap in
+            collector.record(snap)
+        }
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        // Overlapping refresh while slowAgy is still running must NOT spawn a second agy call
+        async let secondRun = coordinator.refresh(accounts: accounts, manual: true)
+
+        _ = await (firstRun, secondRun)
+        #expect(slowAgy.calls == 1)
+        #expect(collector.loadedOrder.first == .codex)
+    }
 }

@@ -19,6 +19,20 @@ public struct ProviderRegistry: Sendable {
         ])
     }
 
+    public func fetch(account: AccountIdentity) async -> AccountSnapshot {
+        if let adapter = adapters[account.provider] {
+            return await adapter.fetch(account: account)
+        }
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: account.provider,
+            alias: account.alias,
+            source: account.source,
+            isActive: account.isDefaultActive,
+            state: .unconfigured(hint: "该厂商适配器尚未启用")
+        )
+    }
+
     public func fetchAll(accounts: [AccountIdentity]) async -> [AccountSnapshot] {
         let enabled = accounts.filter(\.isEnabled)
         return await withTaskGroup(of: (Int, AccountSnapshot).self) { group in
