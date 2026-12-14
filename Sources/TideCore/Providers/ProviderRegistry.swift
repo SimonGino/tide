@@ -15,7 +15,7 @@ public struct ProviderRegistry: Sendable {
         ProviderRegistry(adapters: [
             AntigravityProvider(),
             CodexProvider(),
-            PlaceholderClaudeProvider(allowKeychainRead: allowClaudeKeychainRead)
+            ClaudeProvider(allowForeignKeychainRead: allowClaudeKeychainRead)
         ])
     }
 
@@ -48,21 +48,5 @@ public struct ProviderRegistry: Sendable {
             }
             return indexed.sorted { $0.0 < $1.0 }.map(\.1)
         }
-    }
-}
-
-private struct PlaceholderClaudeProvider: QuotaProviderAdapter {
-    let providerID: ProviderID = .claude
-    let allowKeychainRead: Bool
-
-    func fetch(account: AccountIdentity) async -> AccountSnapshot {
-        AccountSnapshot(
-            accountID: account.id,
-            provider: .claude,
-            alias: account.alias,
-            source: account.source,
-            isActive: account.isDefaultActive,
-            state: .unconfigured(hint: "Claude 适配器将在 PR-3 接入")
-        )
     }
 }

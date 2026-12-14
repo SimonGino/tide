@@ -2,7 +2,7 @@ import Foundation
 import LocalAuthentication
 import Security
 
-public enum KeychainReadPolicy: Sendable {
+public enum KeychainReadPolicy: Equatable, Sendable {
     /// Background refresh path: never allow macOS to show a Keychain password dialog.
     case failClosedNoUI
     /// Explicit user-initiated action (e.g. clicking "Authorize" in Settings).
