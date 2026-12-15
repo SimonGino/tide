@@ -284,7 +284,7 @@ struct TideHomeSummaryWidget: Widget {
                 .containerBackground(.background, for: .widget)
         }
         .configurationDisplayName("Tide 额度与日耗")
-        .description("展示主力订阅进度条、今日等价燃烧与近 7 天趋势。")
+        .description("展示多账号订阅进度条、今日等价燃烧与近 7 天趋势。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -317,9 +317,139 @@ struct TideHomeSummaryWidgetView: View {
         }
     }
 
+    private func compactAccountTitle(for snapshot: AccountSnapshot, among all: [AccountSnapshot]) -> String {
+        let sameProviderCount = all.filter { $0.provider == snapshot.provider }.count
+        guard sameProviderCount > 1, !snapshot.alias.isEmpty else {
+            return snapshot.provider.displayName
+        }
+        let prefix: String = switch snapshot.provider {
+        case .antigravity: "Agy"
+        case .claude: "Claude"
+        case .codex: "Codex"
+        }
+        return "\(prefix)·\(snapshot.alias)"
+    }
+
+    private func compactWindowLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("·") else { return trimmed }
+        let parts = trimmed.split(separator: "·").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, let firstChar = parts[0].first else { return trimmed }
+        return "\(firstChar)·\(parts[1])"
+    }
+
+    @ViewBuilder
     private func smallView(_ overview: RemoteOverviewResponse) -> some View {
         let mode = entry.configuration.displayMode.mode
         let currency = entry.configuration.currency.mode
+        let allVisible = overview.snapshots.filter { !$0.windows.isEmpty }
+
+        if allVisible.count > 1 {
+            smallMultiAccountView(overview, allVisible: allVisible, mode: mode, currency: currency)
+        } else {
+            smallSingleAccountView(overview, mode: mode, currency: currency)
+        }
+    }
+
+    private func smallMultiAccountView(
+        _ overview: RemoteOverviewResponse,
+        allVisible: [AccountSnapshot],
+        mode: QuotaDisplayMode,
+        currency: CurrencyMode
+    ) -> some View {
+        let shown = Array(allVisible.prefix(4))
+        let extraCount = max(0, allVisible.count - shown.count)
+        let compact = shown.count >= 4
+
+        return VStack(alignment: .leading, spacing: compact ? 5 : 7) {
+            HStack(spacing: 4) {
+                Text("Tide")
+                    .font(.caption.weight(.bold))
+                if entry.isOffline {
+                    Image(systemName: "wifi.slash")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                Button(intent: RefreshTideWidgetIntent()) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(spacing: compact ? 5 : 7) {
+                ForEach(shown) { snap in
+                    if let tightest = snap.windows.min(by: { $0.remainingPercent < $1.remainingPercent }) {
+                        let barColor = TideIOSStyle.remainingBarColor(remainingPercent: tightest.remainingPercent)
+                        let shownPct = mode.displayedPercent(fromRemaining: tightest.remainingPercent)
+                        let fraction = mode.barFraction(fromRemaining: tightest.remainingPercent)
+
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(TideIOSStyle.providerColor(snap.provider))
+                                    .frame(width: 5, height: 5)
+                                Text(compactAccountTitle(for: snap, among: allVisible))
+                                    .font(.system(size: compact ? 10.5 : 11, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
+                                Text(compactWindowLabel(tightest.label))
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .layoutPriority(-1)
+                                Spacer(minLength: 2)
+                                Text(QuotaFormatter.percentString(shownPct))
+                                    .font(.system(size: compact ? 10.5 : 11, weight: .bold))
+                                    .foregroundStyle(barColor)
+                                    .monospacedDigit()
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color(.systemGray5))
+                                    Capsule()
+                                        .fill(barColor)
+                                        .frame(width: max(3, geo.size.width * fraction))
+                                }
+                            }
+                            .frame(height: compact ? 3.5 : 4.5)
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("今日")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text(TideIOSStyle.currencyText(
+                    usd: overview.hero.todayCostUSD,
+                    currency: currency,
+                    fxRateCNY: overview.fxRateCNY
+                ))
+                .font(.system(size: 12, weight: .bold))
+                .monospacedDigit()
+                Spacer()
+                if extraCount > 0 {
+                    Text("+\(extraCount)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(2)
+    }
+
+    private func smallSingleAccountView(
+        _ overview: RemoteOverviewResponse,
+        mode: QuotaDisplayMode,
+        currency: CurrencyMode
+    ) -> some View {
         let remaining = overview.hero.tightestRemainingPercent ?? 100
         let displayed = mode.displayedPercent(fromRemaining: remaining)
         let color = TideIOSStyle.remainingBarColor(remainingPercent: remaining)
@@ -381,14 +511,15 @@ struct TideHomeSummaryWidgetView: View {
     private func mediumView(_ overview: RemoteOverviewResponse) -> some View {
         let mode = entry.configuration.displayMode.mode
         let currency = entry.configuration.currency.mode
-        let visible = overview.snapshots
-            .filter { !$0.windows.isEmpty }
-            .prefix(3)
+        let allVisible = overview.snapshots.filter { !$0.windows.isEmpty }
+        let visible = Array(allVisible.prefix(4))
+        let extraCount = max(0, allVisible.count - visible.count)
+        let compact = visible.count >= 4
         let scale = (currency == .cny) ? (overview.fxRateCNY ?? 1.0) : 1.0
 
         return HStack(spacing: 14) {
-            // Left: Up to 3 subscription compact bars
-            VStack(alignment: .leading, spacing: 8) {
+            // Left: Up to 4 subscription compact bars
+            VStack(alignment: .leading, spacing: compact ? 5 : 8) {
                 HStack(spacing: 4) {
                     Text("Tide 额度")
                         .font(.caption.weight(.bold))
@@ -398,6 +529,11 @@ struct TideHomeSummaryWidgetView: View {
                             .foregroundStyle(.orange)
                     }
                     Spacer()
+                    if extraCount > 0 {
+                        Text("+\(extraCount)")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if visible.isEmpty {
@@ -406,21 +542,27 @@ struct TideHomeSummaryWidgetView: View {
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 } else {
-                    ForEach(Array(visible)) { snap in
+                    ForEach(visible) { snap in
                         if let tightest = snap.windows.min(by: { $0.remainingPercent < $1.remainingPercent }) {
                             let barColor = TideIOSStyle.remainingBarColor(remainingPercent: tightest.remainingPercent)
                             let shown = mode.displayedPercent(fromRemaining: tightest.remainingPercent)
                             let fraction = mode.barFraction(fromRemaining: tightest.remainingPercent)
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack {
-                                    Text(snap.provider.displayName)
+                            VStack(alignment: .leading, spacing: compact ? 2 : 3) {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(TideIOSStyle.providerColor(snap.provider))
+                                        .frame(width: 5, height: 5)
+                                    Text(compactAccountTitle(for: snap, among: allVisible))
                                         .font(.caption2.weight(.semibold))
                                         .lineLimit(1)
-                                    Text(tightest.label)
+                                        .layoutPriority(1)
+                                    Text(compactWindowLabel(tightest.label))
                                         .font(.system(size: 9))
                                         .foregroundStyle(.secondary)
-                                    Spacer()
+                                        .lineLimit(1)
+                                        .layoutPriority(-1)
+                                    Spacer(minLength: 2)
                                     Text(QuotaFormatter.percentString(shown))
                                         .font(.caption2.weight(.bold))
                                         .foregroundStyle(barColor)
@@ -434,7 +576,7 @@ struct TideHomeSummaryWidgetView: View {
                                             .frame(width: max(3, geo.size.width * fraction))
                                     }
                                 }
-                                .frame(height: 5)
+                                .frame(height: compact ? 4 : 5)
                             }
                         }
                     }

@@ -136,3 +136,41 @@ enum TideIOSStyle {
         return fallbackPalette[Int(hash % UInt64(fallbackPalette.count))]
     }
 }
+
+enum TideChartAxis {
+    /// Picks uniform-interval bucket start dates so every grid band and label has equal spacing without right-edge collision.
+    static func tickDates(for buckets: [TimeBucketUsage], isHourly: Bool, maxDailyTicks: Int = 5) -> [Date] {
+        guard !buckets.isEmpty else { return [] }
+        if isHourly {
+            let targetIndices = [0, 6, 12, 18].filter { $0 < buckets.count }
+            if targetIndices.count >= 2 {
+                return targetIndices.map { buckets[$0].bucketStart }
+            }
+            return buckets.map(\.bucketStart)
+        }
+        guard buckets.count > maxDailyTicks, maxDailyTicks >= 2 else {
+            return buckets.map(\.bucketStart)
+        }
+        let step = max(1, Int(ceil(Double(buckets.count) / Double(maxDailyTicks))))
+        let minTrailingBuckets = max(2, (step + 1) / 2)
+        return stride(from: 0, to: buckets.count, by: step)
+            .filter { buckets.count - $0 >= minTrailingBuckets }
+            .map { buckets[$0].bucketStart }
+    }
+
+    static func labelLookup(for buckets: [TimeBucketUsage]) -> [Date: String] {
+        Dictionary(buckets.map { ($0.bucketStart, $0.label) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func labelText(for date: Date, lookup: [Date: String], isHourly: Bool) -> String {
+        if let exact = lookup[date] {
+            return exact
+        }
+        let cal = Calendar.current
+        if isHourly {
+            return String(format: "%02d:00", cal.component(.hour, from: date))
+        }
+        let comps = cal.dateComponents([.month, .day], from: date)
+        return String(format: "%02d-%02d", comps.month ?? 0, comps.day ?? 0)
+    }
+}

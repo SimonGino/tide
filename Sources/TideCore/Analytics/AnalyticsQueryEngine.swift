@@ -553,6 +553,7 @@ public struct AnalyticsQueryEngine: Sendable {
         var totals = UsageTotals.zero
         var modelMap: [String: UsageTotals] = [:]
         var agentMap: [String: UsageTotals] = [:]
+        var agentModelMap: [String: [String: UsageTotals]] = [:]
         var providerMap: [String: UsageTotals] = [:]
         var lateNightCalls = 0
 
@@ -565,6 +566,12 @@ public struct AnalyticsQueryEngine: Sendable {
             var a = agentMap[row.agent] ?? .zero
             a.add(row.totals)
             agentMap[row.agent] = a
+
+            var perAgentModels = agentModelMap[row.agent] ?? [:]
+            var am = perAgentModels[row.model] ?? .zero
+            am.add(row.totals)
+            perAgentModels[row.model] = am
+            agentModelMap[row.agent] = perAgentModels
 
             var p = providerMap[row.provider] ?? .zero
             p.add(row.totals)
@@ -611,6 +618,22 @@ public struct AnalyticsQueryEngine: Sendable {
         let topAgents = Array(buildBreakdown(from: agentMap, overall: totals).prefix(5))
         let topProviders = Array(buildBreakdown(from: providerMap, overall: totals).prefix(5))
 
+        let agentBreakdowns: [BillAgentBreakdown] = buildBreakdown(from: agentMap, overall: totals)
+            .prefix(10)
+            .map { agentItem in
+                let nestedMap = agentModelMap[agentItem.name] ?? [:]
+                let nestedModels = Array(buildBreakdown(from: nestedMap, overall: agentItem.totals).prefix(8))
+                return BillAgentBreakdown(
+                    name: agentItem.name,
+                    totals: agentItem.totals,
+                    shareOfCost: agentItem.shareOfCost,
+                    models: nestedModels
+                )
+            }
+
+        let currentStreakDays = await computeStreakDays(upToDayStart: targetDayStart, calendar: calendar)
+        let unpricedCalls = max(0, totals.calls - totals.pricedCalls)
+
         let topSession = await store.fetchTopSessions(
             fromDayEpoch: periodStartEpoch,
             toDayEpoch: Int64(endExclusive.timeIntervalSince1970),
@@ -648,6 +671,8 @@ public struct AnalyticsQueryEngine: Sendable {
             subtitle: subtitle,
             receiptNumber: receiptNumber,
             totals: totals,
+            currentStreakDays: currentStreakDays,
+            unpricedCalls: unpricedCalls,
             vsSevenDayRatio: vsSevenDayRatio,
             peakBucketLabel: peakLabel,
             peakBucketCostUSD: peakCost,
@@ -655,6 +680,7 @@ public struct AnalyticsQueryEngine: Sendable {
             topModels: topModels,
             topAgents: topAgents,
             topProviders: topProviders,
+            agentBreakdowns: agentBreakdowns,
             topSession: topSession,
             personaTitle: personaTitle,
             personaEmoji: personaEmoji,
@@ -662,6 +688,38 @@ public struct AnalyticsQueryEngine: Sendable {
             funFacts: funFacts,
             fxRateCNY: fxRateCNY
         )
+    }
+
+    private func computeStreakDays(upToDayStart targetDayStart: Date, calendar: Calendar) async -> Int {
+        let lookbackDays = 365
+        let startDay = calendar.date(byAdding: .day, value: -(lookbackDays - 1), to: targetDayStart)
+            ?? targetDayStart.addingTimeInterval(-Double(lookbackDays - 1) * 86_400)
+        let endExclusive = calendar.date(byAdding: .day, value: 1, to: targetDayStart)
+            ?? targetDayStart.addingTimeInterval(86_400)
+
+        let rows = await store.fetchHourlyRows(
+            from: Int64(startDay.timeIntervalSince1970),
+            to: Int64(endExclusive.timeIntervalSince1970)
+        )
+        var activeDayEpochs = Set<Int64>()
+        for row in rows where row.totals.calls > 0 {
+            let day = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(row.hourEpoch)))
+            activeDayEpochs.insert(Int64(day.timeIntervalSince1970))
+        }
+
+        var cursor = targetDayStart
+        if !activeDayEpochs.contains(Int64(cursor.timeIntervalSince1970)) {
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: cursor) else { return 0 }
+            cursor = previous
+        }
+
+        var streak = 0
+        while streak < lookbackDays && activeDayEpochs.contains(Int64(cursor.timeIntervalSince1970)) {
+            streak += 1
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
+            cursor = previous
+        }
+        return streak
     }
 
     private static func formatBillHeader(

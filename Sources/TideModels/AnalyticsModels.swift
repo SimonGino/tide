@@ -819,6 +819,26 @@ public struct BillFunFact: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public struct BillAgentBreakdown: Identifiable, Codable, Equatable, Sendable {
+    public var id: String { name }
+    public let name: String
+    public let totals: UsageTotals
+    public let shareOfCost: Double
+    public let models: [BreakdownItem]
+
+    public init(
+        name: String,
+        totals: UsageTotals,
+        shareOfCost: Double,
+        models: [BreakdownItem]
+    ) {
+        self.name = name
+        self.totals = totals
+        self.shareOfCost = shareOfCost
+        self.models = models
+    }
+}
+
 public struct RemoteBillResponse: Codable, Equatable, Sendable {
     public let generatedAt: Date
     public let periodKind: BillPeriodKind
@@ -827,6 +847,8 @@ public struct RemoteBillResponse: Codable, Equatable, Sendable {
     public let subtitle: String
     public let receiptNumber: String
     public let totals: UsageTotals
+    public let currentStreakDays: Int
+    public let unpricedCalls: Int
     public let vsSevenDayRatio: Double?
     public let peakBucketLabel: String?
     public let peakBucketCostUSD: Double?
@@ -834,6 +856,7 @@ public struct RemoteBillResponse: Codable, Equatable, Sendable {
     public let topModels: [BreakdownItem]
     public let topAgents: [BreakdownItem]
     public let topProviders: [BreakdownItem]
+    public let agentBreakdowns: [BillAgentBreakdown]
     public let topSession: SessionUsageRank?
     public let personaTitle: String
     public let personaEmoji: String
@@ -849,6 +872,8 @@ public struct RemoteBillResponse: Codable, Equatable, Sendable {
         subtitle: String,
         receiptNumber: String,
         totals: UsageTotals,
+        currentStreakDays: Int = 0,
+        unpricedCalls: Int = 0,
         vsSevenDayRatio: Double? = nil,
         peakBucketLabel: String? = nil,
         peakBucketCostUSD: Double? = nil,
@@ -856,6 +881,7 @@ public struct RemoteBillResponse: Codable, Equatable, Sendable {
         topModels: [BreakdownItem] = [],
         topAgents: [BreakdownItem] = [],
         topProviders: [BreakdownItem] = [],
+        agentBreakdowns: [BillAgentBreakdown] = [],
         topSession: SessionUsageRank? = nil,
         personaTitle: String,
         personaEmoji: String,
@@ -870,6 +896,8 @@ public struct RemoteBillResponse: Codable, Equatable, Sendable {
         self.subtitle = subtitle
         self.receiptNumber = receiptNumber
         self.totals = totals
+        self.currentStreakDays = currentStreakDays
+        self.unpricedCalls = unpricedCalls
         self.vsSevenDayRatio = vsSevenDayRatio
         self.peakBucketLabel = peakBucketLabel
         self.peakBucketCostUSD = peakBucketCostUSD
@@ -877,11 +905,49 @@ public struct RemoteBillResponse: Codable, Equatable, Sendable {
         self.topModels = topModels
         self.topAgents = topAgents
         self.topProviders = topProviders
+        self.agentBreakdowns = agentBreakdowns
         self.topSession = topSession
         self.personaTitle = personaTitle
         self.personaEmoji = personaEmoji
         self.personaTagline = personaTagline
         self.funFacts = funFacts
         self.fxRateCNY = fxRateCNY
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case generatedAt, periodKind, dateKey, title, subtitle, receiptNumber, totals
+        case currentStreakDays, unpricedCalls, vsSevenDayRatio
+        case peakBucketLabel, peakBucketCostUSD, series
+        case topModels, topAgents, topProviders, agentBreakdowns, topSession
+        case personaTitle, personaEmoji, personaTagline, funFacts, fxRateCNY
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.generatedAt = try c.decode(Date.self, forKey: .generatedAt)
+        self.periodKind = try c.decode(BillPeriodKind.self, forKey: .periodKind)
+        self.dateKey = try c.decode(String.self, forKey: .dateKey)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.subtitle = try c.decode(String.self, forKey: .subtitle)
+        self.receiptNumber = try c.decode(String.self, forKey: .receiptNumber)
+        let decodedTotals = try c.decode(UsageTotals.self, forKey: .totals)
+        self.totals = decodedTotals
+        self.currentStreakDays = try c.decodeIfPresent(Int.self, forKey: .currentStreakDays) ?? 0
+        self.unpricedCalls = try c.decodeIfPresent(Int.self, forKey: .unpricedCalls)
+            ?? max(0, decodedTotals.calls - decodedTotals.pricedCalls)
+        self.vsSevenDayRatio = try c.decodeIfPresent(Double.self, forKey: .vsSevenDayRatio)
+        self.peakBucketLabel = try c.decodeIfPresent(String.self, forKey: .peakBucketLabel)
+        self.peakBucketCostUSD = try c.decodeIfPresent(Double.self, forKey: .peakBucketCostUSD)
+        self.series = try c.decodeIfPresent([TimeBucketUsage].self, forKey: .series) ?? []
+        self.topModels = try c.decodeIfPresent([BreakdownItem].self, forKey: .topModels) ?? []
+        self.topAgents = try c.decodeIfPresent([BreakdownItem].self, forKey: .topAgents) ?? []
+        self.topProviders = try c.decodeIfPresent([BreakdownItem].self, forKey: .topProviders) ?? []
+        self.agentBreakdowns = try c.decodeIfPresent([BillAgentBreakdown].self, forKey: .agentBreakdowns) ?? []
+        self.topSession = try c.decodeIfPresent(SessionUsageRank.self, forKey: .topSession)
+        self.personaTitle = try c.decode(String.self, forKey: .personaTitle)
+        self.personaEmoji = try c.decode(String.self, forKey: .personaEmoji)
+        self.personaTagline = try c.decode(String.self, forKey: .personaTagline)
+        self.funFacts = try c.decodeIfPresent([BillFunFact].self, forKey: .funFacts) ?? []
+        self.fxRateCNY = try c.decodeIfPresent(Double.self, forKey: .fxRateCNY)
     }
 }

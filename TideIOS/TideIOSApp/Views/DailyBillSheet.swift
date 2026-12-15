@@ -18,14 +18,16 @@ struct DailyBillSheet: View {
     @State private var selectedPeriod: BillPeriodKind
     @State private var selectedDateKey: String?
     @State private var cardStyle: BillCardStyle = .receipt
+    @State private var receiptBackdrop: ReceiptBackdropStyle = .alpineMist
     @State private var bill: RemoteBillResponse?
     @State private var isLoading = false
     @State private var errorText: String?
-    @State private var renderedPNGData: Data?
+    @State private var renderedImage: UIImage?
+    @State private var isShowingShareOverlay = false
     @State private var copiedTextSummary = false
 
     private enum BillCardStyle: String, CaseIterable, Identifiable {
-        case receipt = "小票风"
+        case receipt = "极简小票"
         case poster = "潮汐海报"
         var id: Self { self }
     }
@@ -43,73 +45,110 @@ struct DailyBillSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    controlsBar
+        ZStack {
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        controlsBar
 
-                    if let bill {
-                        billCardContent(bill)
-                            .shadow(color: .black.opacity(cardStyle == .receipt ? 0.10 : 0.22), radius: 16, y: 8)
-                            .padding(.vertical, 4)
+                        if let bill {
+                            billPreviewStage(bill)
 
-                        shareActionsBar(bill)
-                    } else if isLoading {
-                        VStack(spacing: 12) {
-                            ProgressView()
-                            Text("正在生成 AI 算力账单…")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 90)
-                    } else {
-                        ContentUnavailableView {
-                            Label("账单加载失败", systemImage: "doc.text.magnifyingglass")
-                        } description: {
-                            Text(errorText ?? "请确认 Mac 端 Tide 在线后重试。")
-                        } actions: {
-                            Button("重试") {
-                                Task { await loadCurrentBill() }
+                            shareActionsBar(bill)
+                        } else if isLoading {
+                            VStack(spacing: 12) {
+                                ProgressView()
+                                Text("正在生成 AI 算力账单…")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 90)
+                        } else {
+                            ContentUnavailableView {
+                                Label("账单加载失败", systemImage: "doc.text.magnifyingglass")
+                            } description: {
+                                Text(errorText ?? "请确认 Mac 端 Tide 在线后重试。")
+                            } actions: {
+                                Button("重试") {
+                                    Task { await loadCurrentBill() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            .padding(.top, 40)
                         }
-                        .padding(.top, 40)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+                .background(Color(.systemGroupedBackground))
+                .navigationTitle("AI 算力账单")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            store.currency = (store.currency == .usd) ? .cny : .usd
+                        } label: {
+                            Text(store.currency == .usd ? "USD $" : "CNY ¥")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.thinMaterial, in: Capsule())
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") {
+                            dismiss()
+                        }
+                        .fontWeight(.semibold)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("AI 算力账单")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        store.currency = (store.currency == .usd) ? .cny : .usd
-                    } label: {
-                        Text(store.currency == .usd ? "USD $" : "CNY ¥")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.thinMaterial, in: Capsule())
-                    }
+                .task(id: billFetchKey) {
+                    await loadCurrentBill()
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
+                .onChange(of: cardStyle) { _, _ in
+                    refreshRenderedImage()
+                }
+                .onChange(of: receiptBackdrop) { _, _ in
+                    refreshRenderedImage()
+                }
+                .onChange(of: store.currency) { _, _ in
+                    refreshRenderedImage()
                 }
             }
-            .task(id: billFetchKey) {
-                await loadCurrentBill()
+
+            if isShowingShareOverlay, let renderedImage {
+                ScreenshotShareOverlay(
+                    image: renderedImage,
+                    shareTitle: bill.map { "Tide · \($0.periodKind == .daily ? "每日 AI 账单" : "每周 AI 账单") (\($0.title))" } ?? "Tide · AI 算力账单",
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isShowingShareOverlay = false
+                        }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(10)
             }
-            .onChange(of: cardStyle) { _, _ in
+        }
+        .animation(.spring(response: 0.30, dampingFraction: 0.88), value: isShowingShareOverlay)
+        .onAppear {
+            store.isPresentingBillSheet = true
+        }
+        .onDisappear {
+            store.isPresentingBillSheet = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
+            guard !isShowingShareOverlay else { return }
+            if renderedImage == nil {
                 refreshRenderedImage()
             }
-            .onChange(of: store.currency) { _, _ in
-                refreshRenderedImage()
+            if renderedImage == nil {
+                renderedImage = WindowScreenshotCapture.captureKeyWindow()
+            }
+            if renderedImage != nil {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                isShowingShareOverlay = true
             }
         }
     }
@@ -131,7 +170,7 @@ struct DailyBillSheet: View {
                     selectedPeriod = .daily
                     selectedDateKey = yesterdayDateKey
                 }
-                quickDateChip(title: "本周战报", isSelected: selectedPeriod == .weekly) {
+                quickDateChip(title: "本周账单", isSelected: selectedPeriod == .weekly) {
                     selectedPeriod = .weekly
                     selectedDateKey = nil
                 }
@@ -147,6 +186,41 @@ struct DailyBillSheet: View {
                 }
             }
             .pickerStyle(.segmented)
+
+            if cardStyle == .receipt {
+                HStack(spacing: 8) {
+                    Text("底图氛围")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(ReceiptBackdropStyle.allCases) { style in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                receiptBackdrop = style
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(style.swatchGradient)
+                                    .frame(width: 11, height: 11)
+                                    .overlay(Circle().strokeBorder(.black.opacity(0.15), lineWidth: 0.5))
+                                Text(style.displayName)
+                                    .font(.caption.weight(receiptBackdrop == style ? .semibold : .regular))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                receiptBackdrop == style
+                                    ? Color.accentColor.opacity(0.14)
+                                    : Color(.secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(receiptBackdrop == style ? Color.accentColor : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
+            }
         }
     }
 
@@ -176,54 +250,60 @@ struct DailyBillSheet: View {
         return fmt.string(from: yesterday)
     }
 
-    // MARK: - Card Rendering & Sharing
+    // MARK: - Preview & Export Stage
 
     @ViewBuilder
-    private func billCardContent(_ bill: RemoteBillResponse) -> some View {
+    private func billPreviewStage(_ bill: RemoteBillResponse) -> some View {
         switch cardStyle {
         case .receipt:
-            ThermalReceiptBillCard(
-                bill: bill,
-                currency: store.currency,
-                fxRateCNY: bill.fxRateCNY ?? store.effectiveFXRateCNY
-            )
+            exportableReceiptComposition(bill)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
         case .poster:
             OceanPosterBillCard(
                 bill: bill,
                 currency: store.currency,
                 fxRateCNY: bill.fxRateCNY ?? store.effectiveFXRateCNY
             )
+            .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
+        }
+    }
+
+    private func exportableReceiptComposition(_ bill: RemoteBillResponse) -> some View {
+        ZStack {
+            ReceiptBackdropView(style: receiptBackdrop)
+            ThermalReceiptBillCard(
+                bill: bill,
+                currency: store.currency,
+                fxRateCNY: bill.fxRateCNY ?? store.effectiveFXRateCNY
+            )
+            .shadow(color: .black.opacity(receiptBackdrop == .cleanPaper ? 0.10 : 0.28), radius: 18, y: 10)
+            .padding(.horizontal, 26)
+            .padding(.vertical, 34)
         }
     }
 
     private func shareActionsBar(_ bill: RemoteBillResponse) -> some View {
         HStack(spacing: 12) {
-            if let pngData = renderedPNGData {
-                let shareItem = RenderedBillPNG(data: pngData, filename: "\(bill.receiptNumber).png")
-                ShareLink(
-                    item: shareItem,
-                    preview: SharePreview("Tide · \(bill.title)", image: shareItem.previewImage)
-                ) {
-                    Label("分享 / 保存图片", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-            } else {
-                Button {
+            Button {
+                if renderedImage == nil {
                     refreshRenderedImage()
-                } label: {
-                    Label("生成分享图片", systemImage: "photo")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
                 }
-                .buttonStyle(.borderedProminent)
+                if renderedImage != nil {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    isShowingShareOverlay = true
+                }
+            } label: {
+                Label("分享 / 保存图片", systemImage: "square.and.arrow.up")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
             }
+            .buttonStyle(.borderedProminent)
 
             Button {
                 UIPasteboard.general.string = buildTextSummary(for: bill)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 copiedTextSummary = true
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(1.8))
@@ -257,331 +337,547 @@ struct DailyBillSheet: View {
 
     private func refreshRenderedImage() {
         guard let bill else {
-            renderedPNGData = nil
+            renderedImage = nil
             return
         }
-        let exportView = ZStack {
-            (cardStyle == .receipt ? Color(red: 0.92, green: 0.91, blue: 0.88) : Color(red: 0.04, green: 0.10, blue: 0.18))
-            billCardContent(bill)
-                .padding(18)
+
+        let exportView: AnyView
+        switch cardStyle {
+        case .receipt:
+            exportView = AnyView(
+                exportableReceiptComposition(bill)
+                    .frame(width: 400)
+            )
+        case .poster:
+            exportView = AnyView(
+                ZStack {
+                    Color(red: 0.04, green: 0.10, blue: 0.18)
+                    OceanPosterBillCard(
+                        bill: bill,
+                        currency: store.currency,
+                        fxRateCNY: bill.fxRateCNY ?? store.effectiveFXRateCNY
+                    )
+                    .padding(18)
+                }
+                .frame(width: 390)
+            )
         }
-        .frame(width: 390)
 
         let renderer = ImageRenderer(content: exportView)
         renderer.scale = 3.0
-        if let uiImage = renderer.uiImage {
-            renderedPNGData = uiImage.pngData()
-        }
+        renderedImage = renderer.uiImage
     }
 
     private func buildTextSummary(for bill: RemoteBillResponse) -> String {
         let fx = bill.fxRateCNY ?? store.effectiveFXRateCNY
-        let actual = TideIOSStyle.currencyText(usd: bill.totals.costUSD, currency: store.currency, fxRateCNY: fx)
-        let uncached = TideIOSStyle.currencyText(usd: bill.totals.uncachedCostUSD, currency: store.currency, fxRateCNY: fx)
-        let saved = TideIOSStyle.currencyText(usd: bill.totals.cacheSavingsUSD, currency: store.currency, fxRateCNY: fx)
+        let actual = BillFormatting.groupedCurrency(usd: bill.totals.costUSD, currency: store.currency, fxRateCNY: fx)
+        let saved = BillFormatting.groupedCurrency(usd: bill.totals.cacheSavingsUSD, currency: store.currency, fxRateCNY: fx)
         var lines: [String] = [
-            "🌊 Tide · \(bill.title) (\(bill.receiptNumber))",
-            "\(bill.personaEmoji) \(bill.personaTitle) — \(bill.personaTagline)",
-            "• 等价实烧：\(actual)（\(bill.totals.calls) 次 · 总 Token \(QuotaFormatter.compactTokenString(bill.totals.totalTokens))）"
+            "🧾 Tide · \(bill.periodKind == .daily ? "每日 AI 账单" : "每周 AI 账单") (\(bill.title))",
+            "• API 总费用：\(actual)（\(BillFormatting.groupedInteger(bill.totals.calls)) 次请求 · 总 Token \(QuotaFormatter.compactTokenString(bill.totals.totalTokens))）"
         ]
+        if bill.currentStreakDays > 0 {
+            lines.append("• 连续使用：\(bill.currentStreakDays) 天")
+        }
         if bill.totals.cacheSavingsUSD > 0.01 {
-            lines.append("• Prompt Cache 省下：\(saved)（原价 \(uncached)）")
+            lines.append("• Prompt Cache 立省：\(saved)")
         }
-        if !bill.topModels.isEmpty {
-            let topM = bill.topModels.prefix(3).map {
-                "\($0.name) \(QuotaFormatter.percentString($0.shareOfCost * 100))"
+        if !bill.agentBreakdowns.isEmpty {
+            let summary = bill.agentBreakdowns.prefix(4).map {
+                "\($0.name.uppercased()) \(BillFormatting.groupedCurrency(usd: $0.totals.costUSD, currency: store.currency, fxRateCNY: fx))"
             }.joined(separator: " / ")
-            lines.append("• 主力模型：\(topM)")
-        }
-        if !bill.funFacts.isEmpty {
-            lines.append("• 亮点：" + bill.funFacts.map { "\($0.label) \($0.value)" }.joined(separator: " · "))
+            lines.append("• Agent 分布：\(summary)")
         }
         return lines.joined(separator: "\n")
     }
 }
 
-// MARK: - Transferable PNG Wrapper
+// MARK: - Formatting Helpers
 
-private struct RenderedBillPNG: Transferable {
-    let data: Data
-    let filename: String
-
-    var previewImage: Image {
-        if let uiImage = UIImage(data: data) {
-            return Image(uiImage: uiImage)
-        }
-        return Image(systemName: "doc.text.image")
+private enum BillFormatting {
+    static func groupedCurrency(usd: Double, currency: CurrencyMode, fxRateCNY: Double?) -> String {
+        let value = (currency == .cny && (fxRateCNY ?? 0) > 0) ? (usd * (fxRateCNY ?? 1.0)) : usd
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        let digits = formatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+        return "\(currency.symbol)\(digits)"
     }
 
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .png) { item in
-            item.data
+    static func groupedInteger(_ value: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    static func chineseDateTime(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.dateFormat = "yyyy年MM月dd日 HH:mm"
+        return fmt.string(from: date)
+    }
+
+    static func receiptDateLabel(bill: RemoteBillResponse) -> String {
+        if bill.periodKind == .daily {
+            return bill.title
+        }
+        return bill.subtitle
+    }
+}
+
+// MARK: - Atmospheric Backdrops for Thermal Receipt
+
+enum ReceiptBackdropStyle: String, CaseIterable, Identifiable {
+    case alpineMist
+    case oceanTide
+    case cleanPaper
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .alpineMist: "山雾"
+        case .oceanTide: "潮汐"
+        case .cleanPaper: "纯纸"
+        }
+    }
+
+    var swatchGradient: LinearGradient {
+        switch self {
+        case .alpineMist:
+            return LinearGradient(
+                colors: [Color(red: 0.64, green: 0.70, blue: 0.69), Color(red: 0.16, green: 0.25, blue: 0.24)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .oceanTide:
+            return LinearGradient(
+                colors: [Color(red: 0.22, green: 0.42, blue: 0.54), Color(red: 0.06, green: 0.15, blue: 0.24)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .cleanPaper:
+            return LinearGradient(
+                colors: [Color(red: 0.93, green: 0.92, blue: 0.89), Color(red: 0.86, green: 0.85, blue: 0.82)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
     }
 }
 
-// MARK: - Style 1: Thermal Receipt Bill Card
+private struct ReceiptBackdropView: View {
+    let style: ReceiptBackdropStyle
+
+    var body: some View {
+        switch style {
+        case .alpineMist:
+            alpineMistBackdrop
+        case .oceanTide:
+            oceanTideBackdrop
+        case .cleanPaper:
+            LinearGradient(
+                colors: [
+                    Color(red: 0.93, green: 0.925, blue: 0.905),
+                    Color(red: 0.885, green: 0.88, blue: 0.86)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+
+    /// Procedural moody misty alpine lake landscape inspired by fine-art receipt posters.
+    private var alpineMistBackdrop: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                // Misty sky & lake gradient
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(red: 0.81, green: 0.84, blue: 0.84), location: 0.0),
+                        .init(color: Color(red: 0.54, green: 0.61, blue: 0.60), location: 0.28),
+                        .init(color: Color(red: 0.20, green: 0.30, blue: 0.28), location: 0.56),
+                        .init(color: Color(red: 0.26, green: 0.35, blue: 0.35), location: 0.78),
+                        .init(color: Color(red: 0.52, green: 0.58, blue: 0.59), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                // Far misty mountain peak silhouette
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: h * 0.26))
+                    p.addLine(to: CGPoint(x: w * 0.16, y: h * 0.15))
+                    p.addLine(to: CGPoint(x: w * 0.36, y: h * 0.23))
+                    p.addLine(to: CGPoint(x: w * 0.68, y: h * 0.11))
+                    p.addLine(to: CGPoint(x: w * 0.86, y: h * 0.06))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.13))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.45))
+                    p.addLine(to: CGPoint(x: 0, y: h * 0.45))
+                    p.closeSubpath()
+                }
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.26, green: 0.32, blue: 0.33).opacity(0.68),
+                            Color(red: 0.15, green: 0.22, blue: 0.22).opacity(0.45)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                // Mid-ground pine slope left & right
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: h * 0.20))
+                    p.addLine(to: CGPoint(x: w * 0.22, y: h * 0.32))
+                    p.addLine(to: CGPoint(x: w * 0.48, y: h * 0.42))
+                    p.addLine(to: CGPoint(x: w * 0.78, y: h * 0.26))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.18))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.56))
+                    p.addLine(to: CGPoint(x: 0, y: h * 0.56))
+                    p.closeSubpath()
+                }
+                .fill(Color(red: 0.11, green: 0.19, blue: 0.16).opacity(0.75))
+
+                // Soft drifting valley mist band
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [.white.opacity(0.42), .white.opacity(0.0)],
+                            center: .center,
+                            startRadius: 10,
+                            endRadius: w * 0.65
+                        )
+                    )
+                    .frame(width: w * 1.4, height: h * 0.22)
+                    .position(x: w * 0.48, y: h * 0.24)
+
+                // Tranquil lake reflection silhouette in lower half
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: h * 0.54))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.54))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.88))
+                    p.addLine(to: CGPoint(x: w * 0.76, y: h * 0.78))
+                    p.addLine(to: CGPoint(x: w * 0.46, y: h * 0.64))
+                    p.addLine(to: CGPoint(x: w * 0.18, y: h * 0.74))
+                    p.addLine(to: CGPoint(x: 0, y: h * 0.84))
+                    p.closeSubpath()
+                }
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.10, green: 0.18, blue: 0.16).opacity(0.55),
+                            Color(red: 0.18, green: 0.26, blue: 0.26).opacity(0.18)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+                // Subtle water haze sheen at bottom
+                LinearGradient(
+                    colors: [.clear, Color.white.opacity(0.18)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+            }
+        }
+    }
+
+    private var oceanTideBackdrop: some View {
+        ZStack {
+            LinearGradient(
+                stops: [
+                    .init(color: Color(red: 0.14, green: 0.26, blue: 0.36), location: 0.0),
+                    .init(color: Color(red: 0.07, green: 0.19, blue: 0.28), location: 0.45),
+                    .init(color: Color(red: 0.05, green: 0.12, blue: 0.19), location: 1.0)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [Color(red: 0.38, green: 0.78, blue: 0.88).opacity(0.24), .clear],
+                center: .topTrailing,
+                startRadius: 12,
+                endRadius: 340
+            )
+            RadialGradient(
+                colors: [Color(red: 0.14, green: 0.56, blue: 0.66).opacity(0.18), .clear],
+                center: .bottomLeading,
+                startRadius: 10,
+                endRadius: 280
+            )
+        }
+    }
+}
+
+// MARK: - Style 1: Minimalist Editorial Thermal Receipt
 
 private struct ThermalReceiptBillCard: View {
     let bill: RemoteBillResponse
     let currency: CurrencyMode
     let fxRateCNY: Double?
 
-    private let paperBg = Color(red: 0.985, green: 0.976, blue: 0.955)
-    private let inkPrimary = Color(red: 0.11, green: 0.13, blue: 0.16)
-    private let inkSecondary = Color(red: 0.42, green: 0.44, blue: 0.48)
-    private let accentTeal = Color(red: 0.08, green: 0.46, blue: 0.58)
-    private let saveGreen = Color(red: 0.09, green: 0.56, blue: 0.36)
+    private let paperBg = Color(red: 0.984, green: 0.980, blue: 0.968)
+    private let inkPrimary = Color(red: 0.10, green: 0.11, blue: 0.13)
+    private let inkBody = Color(red: 0.18, green: 0.19, blue: 0.21)
+    private let inkMuted = Color(red: 0.46, green: 0.47, blue: 0.49)
+    private let inkSubtle = Color(red: 0.56, green: 0.57, blue: 0.59)
+    private let saveGreen = Color(red: 0.08, green: 0.52, blue: 0.34)
+
+    private var resolvedAgentBreakdowns: [BillAgentBreakdown] {
+        if !bill.agentBreakdowns.isEmpty {
+            return bill.agentBreakdowns
+        }
+        // Graceful fallback when connected to an older Mac server without agentBreakdowns.
+        if !bill.topAgents.isEmpty {
+            return bill.topAgents.map { agent in
+                BillAgentBreakdown(
+                    name: agent.name,
+                    totals: agent.totals,
+                    shareOfCost: agent.shareOfCost,
+                    models: []
+                )
+            }
+        }
+        if !bill.topModels.isEmpty {
+            return [
+                BillAgentBreakdown(
+                    name: "ALL AGENTS",
+                    totals: bill.totals,
+                    shareOfCost: 1.0,
+                    models: bill.topModels
+                )
+            ]
+        }
+        return []
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Header
+            // Centered Title Header
             VStack(spacing: 4) {
-                HStack {
-                    Text("TIDE · AI COMPUTE RECEIPT")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .tracking(1.4)
-                        .foregroundStyle(accentTeal)
-                    Spacer()
-                    Text("#\(bill.receiptNumber)")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(inkSecondary)
-                }
+                Text(bill.periodKind == .daily ? "每日 AI 账单" : "每周 AI 账单")
+                    .font(.system(size: 22, weight: .bold))
+                    .tracking(1.0)
+                    .foregroundStyle(inkPrimary)
 
-                HStack(alignment: .firstTextBaseline) {
-                    Text(bill.title)
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
-                        .foregroundStyle(inkPrimary)
-                    Spacer()
-                    Text(bill.subtitle)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(inkSecondary)
-                }
+                Text("经 Tide · Magpie 路由")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(inkMuted)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
 
-            // Persona Stamp
-            HStack(spacing: 10) {
-                Text(bill.personaEmoji)
-                    .font(.system(size: 26))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(bill.personaTitle)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(inkPrimary)
-                    Text(bill.personaTagline)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(inkSecondary)
-                }
-                Spacer()
-                if let ratio = TideIOSStyle.ratioBadgeText(bill.vsSevenDayRatio) {
-                    Text(ratio)
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(accentTeal.opacity(0.12), in: Capsule())
-                        .foregroundStyle(accentTeal)
-                }
+            // Date & Issue Metadata
+            VStack(spacing: 5) {
+                metaRow(label: "日期", value: BillFormatting.receiptDateLabel(bill: bill))
+                metaRow(label: "开具", value: BillFormatting.chineseDateTime(bill.generatedAt))
             }
-            .padding(11)
-            .background(Color.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             dashedDivider
 
-            // Itemized Model Consumption
-            VStack(alignment: .leading, spacing: 8) {
+            // Hero Total Cost
+            VStack(spacing: 5) {
+                Text("API 总费用")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(inkMuted)
+
+                Text(BillFormatting.groupedCurrency(usd: bill.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
+                    .font(.system(size: 38, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(inkPrimary)
+                    .minimumScaleFactor(0.65)
+                    .lineLimit(1)
+
+                Text("按 API 价格折算 · 非发票")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(inkSubtle)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+
+            // Core Metrics Summary
+            VStack(spacing: 6) {
+                if bill.currentStreakDays > 0 {
+                    metaRow(label: "连续使用", value: "\(bill.currentStreakDays) 天")
+                }
+                metaRow(label: "请求数", value: BillFormatting.groupedInteger(bill.totals.calls))
+                metaRow(label: "错误", value: BillFormatting.groupedInteger(bill.totals.errorCalls))
+                if let ratio = bill.vsSevenDayRatio, ratio.isFinite, ratio > 0 {
+                    metaRow(label: "对比日均", value: String(format: "%.1f×", ratio))
+                }
+            }
+
+            dashedDivider
+
+            // Hierarchical AGENT / MODEL Breakdown
+            VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    Text("模型明细")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(inkSecondary)
+                    Text("AGENT / 模型")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(inkMuted)
                     Spacer()
-                    Text("调用 · 等价金额")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(inkSecondary)
+                    Text("费用")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(inkMuted)
                 }
 
-                if bill.topModels.isEmpty {
-                    Text("该周期暂无模型调用记录")
-                        .font(.system(size: 12))
-                        .foregroundStyle(inkSecondary)
+                if resolvedAgentBreakdowns.isEmpty {
+                    Text("该周期暂无调用记录")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(inkMuted)
                         .padding(.vertical, 4)
                 } else {
-                    ForEach(bill.topModels.prefix(5)) { model in
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(TideIOSStyle.modelColor(model.name))
-                                .frame(width: 7, height: 7)
-                            Text(model.name)
-                                .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(inkPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(model.totals.calls)×")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(inkSecondary)
-                            Text(TideIOSStyle.currencyText(usd: model.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
-                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(inkPrimary)
-                                .frame(minWidth: 68, alignment: .trailing)
-                        }
-                    }
-                }
-            }
+                    ForEach(resolvedAgentBreakdowns) { agent in
+                        VStack(alignment: .leading, spacing: 6) {
+                            // Agent parent row
+                            HStack(spacing: 7) {
+                                Image(systemName: Self.agentSymbol(for: agent.name))
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundStyle(inkPrimary)
+                                    .frame(width: 14, alignment: .center)
 
-            dashedDivider
+                                Text(agent.name.uppercased())
+                                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(inkPrimary)
+                                    .lineLimit(1)
 
-            // Pricing Summary + Prompt Cache Discount!
-            VStack(spacing: 7) {
-                receiptRow(
-                    label: "总 Token 吞吐",
-                    value: "\(QuotaFormatter.compactTokenString(bill.totals.totalTokens)) (\(bill.totals.calls) 次)",
-                    valueColor: inkPrimary
-                )
+                                Spacer(minLength: 8)
 
-                if bill.totals.cacheSavingsUSD > 0.01 {
-                    receiptRow(
-                        label: "无缓存原价估算",
-                        value: TideIOSStyle.currencyText(usd: bill.totals.uncachedCostUSD, currency: currency, fxRateCNY: fxRateCNY),
-                        valueColor: inkSecondary,
-                        strikethrough: true
-                    )
-                    let hitText = bill.totals.cacheHitRate.map { " (\((QuotaFormatter.percentString($0 * 100))) 命中)" } ?? ""
-                    receiptRow(
-                        label: "Prompt Cache 立省\(hitText)",
-                        value: "-" + TideIOSStyle.currencyText(usd: bill.totals.cacheSavingsUSD, currency: currency, fxRateCNY: fxRateCNY),
-                        valueColor: saveGreen,
-                        boldValue: true
-                    )
-                }
+                                Text(BillFormatting.groupedCurrency(usd: agent.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
+                                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(inkPrimary)
+                            }
 
-                Rectangle()
-                    .fill(inkPrimary.opacity(0.15))
-                    .frame(height: 1)
-                    .padding(.vertical, 2)
+                            // Indented model child rows
+                            if !agent.models.isEmpty {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ForEach(agent.models) { model in
+                                        HStack(spacing: 6) {
+                                            Image(systemName: Self.modelSymbol(for: model.name))
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(inkBody.opacity(0.85))
+                                                .frame(width: 12, alignment: .center)
 
-                HStack(alignment: .firstTextBaseline) {
-                    Text("等价实烧 TOTAL")
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
-                        .foregroundStyle(inkPrimary)
-                    Spacer()
-                    Text(TideIOSStyle.currencyText(usd: bill.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
-                        .font(.system(size: 28, weight: .heavy, design: .rounded))
-                        .foregroundStyle(inkPrimary)
-                        .monospacedDigit()
-                }
-            }
+                                            Text(model.name.uppercased())
+                                                .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                                                .foregroundStyle(inkBody)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
 
-            // Agent Mix & Top Session
-            if !bill.topAgents.isEmpty || bill.topSession != nil {
-                dashedDivider
+                                            Spacer(minLength: 8)
 
-                VStack(alignment: .leading, spacing: 7) {
-                    if !bill.topAgents.isEmpty {
-                        HStack(spacing: 6) {
-                            Text("主力工具")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(inkSecondary)
-                            Spacer()
-                            HStack(spacing: 6) {
-                                ForEach(bill.topAgents.prefix(3)) { agent in
-                                    let aColor = TideIOSStyle.agentColor(agent.name)
-                                    Text("\(agent.name) \(QuotaFormatter.percentString(agent.shareOfCost * 100))")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(aColor.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(aColor)
+                                            Text(BillFormatting.groupedCurrency(usd: model.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
+                                                .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                                                .foregroundStyle(inkBody)
+                                        }
+                                        .padding(.leading, 18)
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    if let session = bill.topSession {
-                        HStack {
-                            Text("最烧单次会话")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(inkSecondary)
-                            Spacer()
-                            Text("[\(session.agent)] \(session.primaryModel) · \(TideIOSStyle.currencyText(usd: session.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))")
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(inkPrimary)
-                                .lineLimit(1)
-                        }
+            dashedDivider
+
+            // Token & Cache Totals
+            VStack(alignment: .leading, spacing: 6) {
+                metaRow(label: "TOKEN 总量", value: QuotaFormatter.compactTokenString(bill.totals.totalTokens))
+                metaRow(label: "输入", value: QuotaFormatter.compactTokenString(bill.totals.inputTokens))
+                metaRow(label: "输出", value: QuotaFormatter.compactTokenString(bill.totals.outputTokens))
+                if let hitRate = bill.totals.cacheHitRate {
+                    metaRow(label: "缓存命中率", value: "\(Int((hitRate * 100).rounded()))%")
+                }
+                if bill.totals.cacheSavingsUSD > 0.01 {
+                    HStack {
+                        Text("缓存立省")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(inkMuted)
+                        Spacer()
+                        Text("-" + BillFormatting.groupedCurrency(usd: bill.totals.cacheSavingsUSD, currency: currency, fxRateCNY: fxRateCNY))
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(saveGreen)
                     }
                 }
-            }
-
-            // Fun Facts
-            if !bill.funFacts.isEmpty {
-                dashedDivider
-                HStack(spacing: 8) {
-                    ForEach(bill.funFacts.prefix(3)) { fact in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(fact.label)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(inkSecondary)
-                            Text(fact.value)
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(inkPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
+                if bill.unpricedCalls > 0 {
+                    Text("\(BillFormatting.groupedInteger(bill.unpricedCalls)) 次请求没有价格")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(inkSubtle)
+                        .padding(.top, 2)
                 }
             }
 
-            // Barcode Footer
-            VStack(spacing: 6) {
-                ReceiptBarcodeView(seed: bill.receiptNumber, color: inkPrimary.opacity(0.75))
-                    .frame(height: 30)
-                    .padding(.top, 4)
+            dashedDivider
 
-                HStack {
-                    Text("POWERED BY TIDE")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .tracking(1.6)
-                    Spacer()
-                    Text("VERIFIED LOCAL TELEMETRY")
-                        .font(.system(size: 9, design: .monospaced))
-                }
-                .foregroundStyle(inkSecondary)
+            // Editorial Footer
+            VStack(spacing: 4) {
+                Text("Tide · 本地 AI 配额与算力账单")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(inkMuted)
+                Text("在 Mac 与 iPhone 上统计每个 Agent 的 AI 用量")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(inkSubtle)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 2)
+            .padding(.bottom, 12)
         }
-        .padding(20)
+        .padding(.horizontal, 22)
+        .padding(.top, 22)
+        .padding(.bottom, 14)
         .background(paperBg)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.07), lineWidth: 1)
-        )
+        .clipShape(ReceiptSerratedShape(toothWidth: 10, toothHeight: 5))
     }
 
     private var dashedDivider: some View {
         LineDivider()
-            .stroke(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            .foregroundStyle(inkPrimary.opacity(0.18))
+            .stroke(style: StrokeStyle(lineWidth: 0.9, dash: [3.5, 3]))
+            .foregroundStyle(inkPrimary.opacity(0.22))
             .frame(height: 1)
     }
 
-    private func receiptRow(
-        label: String,
-        value: String,
-        valueColor: Color,
-        strikethrough: Bool = false,
-        boldValue: Bool = false
-    ) -> some View {
+    private func metaRow(label: String, value: String) -> some View {
         HStack {
             Text(label)
                 .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(inkSecondary)
+                .foregroundStyle(inkMuted)
             Spacer()
             Text(value)
-                .font(.system(size: 12, weight: boldValue ? .bold : .medium, design: .monospaced))
-                .foregroundStyle(valueColor)
-                .strikethrough(strikethrough, color: valueColor)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(inkBody)
         }
+    }
+
+    private static func agentSymbol(for raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("claude") { return "cpu.fill" }
+        if lower.contains("codex") { return "terminal.fill" }
+        if lower.contains("curl") { return "chevron.left.forwardslash.chevron.right" }
+        if lower.contains("alma") { return "sparkles" }
+        if lower == "pi" || lower.hasPrefix("pi-") { return "command" }
+        if lower.contains("t3") { return "square.stack.3d.up.fill" }
+        if lower.contains("agy") || lower.contains("antigravity") { return "globe.americas.fill" }
+        if lower.contains("memory") { return "circle.fill" }
+        if lower.contains("python") { return "circle.fill" }
+        return "circle.fill"
+    }
+
+    private static func modelSymbol(for raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("claude") { return "asterisk" }
+        if lower.contains("gpt") || lower.contains("o3") || lower.contains("o4") { return "hexagon.fill" }
+        if lower.contains("gemini") { return "sparkle" }
+        if lower.contains("deepseek") { return "drop.fill" }
+        if lower.contains("qwen") || lower.contains("glm") || lower.contains("kimi") { return "diamond.fill" }
+        return "circle.fill"
     }
 }
 
@@ -594,40 +890,31 @@ private struct LineDivider: Shape {
     }
 }
 
-private struct ReceiptBarcodeView: View {
-    let seed: String
-    let color: Color
+/// Thermal receipt paper shape with crisp straight top/sides and a sawtooth torn bottom edge.
+private struct ReceiptSerratedShape: Shape {
+    let toothWidth: CGFloat
+    let toothHeight: CGFloat
 
-    var body: some View {
-        GeometryReader { geo in
-            let bars = generateWidths()
-            let totalUnits = bars.reduce(0, +)
-            let unitWidth = geo.size.width / max(1, CGFloat(totalUnits))
-            HStack(spacing: 0) {
-                ForEach(Array(bars.enumerated()), id: \.offset) { index, units in
-                    Rectangle()
-                        .fill(index % 2 == 0 ? color : .clear)
-                        .frame(width: max(1, unitWidth * CGFloat(units)))
-                }
-            }
-        }
-    }
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - toothHeight))
 
-    private func generateWidths() -> [Int] {
-        var hash: UInt64 = 1469598103934665603
-        for b in seed.utf8 {
-            hash ^= UInt64(b)
-            hash = hash &* 1099511628211
+        let count = max(1, Int(floor(rect.width / toothWidth)))
+        let actualWidth = rect.width / CGFloat(count)
+
+        var x = rect.maxX
+        for _ in 0..<count {
+            let midX = x - actualWidth / 2
+            let nextX = x - actualWidth
+            path.addLine(to: CGPoint(x: midX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: nextX, y: rect.maxY - toothHeight))
+            x = nextX
         }
-        var widths: [Int] = []
-        for i in 0..<64 {
-            let nibble = Int((hash >> ((i % 16) * 4)) & 0x3)
-            widths.append(1 + (nibble % 3))
-            if i % 7 == 0 {
-                hash = hash &* 6364136223846793005 &+ 1
-            }
-        }
-        return widths
+
+        path.closeSubpath()
+        return path
     }
 }
 
@@ -670,14 +957,14 @@ private struct OceanPosterBillCard: View {
 
             // Hero Spend + Cache Savings
             VStack(alignment: .leading, spacing: 8) {
-                Text(TideIOSStyle.currencyText(usd: bill.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
+                Text(BillFormatting.groupedCurrency(usd: bill.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
                     .font(.system(size: 40, weight: .heavy, design: .rounded))
                     .foregroundStyle(.white)
                     .monospacedDigit()
 
                 HStack(spacing: 10) {
                     Label("总 Token \(QuotaFormatter.compactTokenString(bill.totals.totalTokens))", systemImage: "cpu")
-                    Label("\(bill.totals.calls) 次调用", systemImage: "bolt.fill")
+                    Label("\(BillFormatting.groupedInteger(bill.totals.calls)) 次调用", systemImage: "bolt.fill")
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.white.opacity(0.84))
@@ -686,7 +973,7 @@ private struct OceanPosterBillCard: View {
                 if bill.totals.cacheSavingsUSD > 0.01 {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
-                        Text("Prompt Cache 已省 \(TideIOSStyle.currencyText(usd: bill.totals.cacheSavingsUSD, currency: currency, fxRateCNY: fxRateCNY))")
+                        Text("Prompt Cache 已省 \(BillFormatting.groupedCurrency(usd: bill.totals.cacheSavingsUSD, currency: currency, fxRateCNY: fxRateCNY))")
                             .fontWeight(.semibold)
                         if let rate = bill.totals.cacheSavingsRate {
                             Text("(\(QuotaFormatter.percentString(rate * 100)))")
@@ -703,14 +990,18 @@ private struct OceanPosterBillCard: View {
 
             // Mini Burn Chart
             if !bill.series.isEmpty {
+                let isHourly = bill.periodKind == .daily
+                let labelLookup = TideChartAxis.labelLookup(for: bill.series)
+                let ticks = TideChartAxis.tickDates(for: bill.series, isHourly: isHourly, maxDailyTicks: 5)
+
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(bill.periodKind == .daily ? "24h 算力波形" : "7 日算力走势")
+                    Text(isHourly ? "24h 算力波形" : "7 日算力走势")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.7))
 
                     Chart(bill.series) { bucket in
                         BarMark(
-                            x: .value("时间", bucket.label),
+                            x: .value("时间", bucket.bucketStart, unit: isHourly ? .hour : .day),
                             y: .value("费用", bucket.totals.costUSD * scale)
                         )
                         .foregroundStyle(
@@ -723,17 +1014,25 @@ private struct OceanPosterBillCard: View {
                         .cornerRadius(3)
                     }
                     .chartXAxis {
-                        if bill.periodKind == .daily {
-                            AxisMarks(values: ["00:00", "06:00", "12:00", "18:00", "23:00"]) { _ in
-                                AxisValueLabel()
-                                    .foregroundStyle(.white.opacity(0.65))
-                                    .font(.system(size: 9))
+                        if isHourly {
+                            AxisMarks(values: ticks) { value in
+                                AxisValueLabel {
+                                    if let date = value.as(Date.self) {
+                                        Text(TideChartAxis.labelText(for: date, lookup: labelLookup, isHourly: true))
+                                            .foregroundStyle(.white.opacity(0.65))
+                                            .font(.system(size: 9))
+                                    }
+                                }
                             }
                         } else {
-                            AxisMarks { _ in
-                                AxisValueLabel()
-                                    .foregroundStyle(.white.opacity(0.65))
-                                    .font(.system(size: 9))
+                            AxisMarks(values: .stride(by: .day, count: 1)) { value in
+                                AxisValueLabel(centered: true) {
+                                    if let date = value.as(Date.self) {
+                                        Text(TideChartAxis.labelText(for: date, lookup: labelLookup, isHourly: false))
+                                            .foregroundStyle(.white.opacity(0.65))
+                                            .font(.system(size: 9))
+                                    }
+                                }
                             }
                         }
                     }
@@ -773,7 +1072,7 @@ private struct OceanPosterBillCard: View {
                                 Text(QuotaFormatter.percentString(model.shareOfCost * 100))
                                     .font(.caption2)
                                     .foregroundStyle(.white.opacity(0.7))
-                                Text(TideIOSStyle.currencyText(usd: model.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
+                                Text(BillFormatting.groupedCurrency(usd: model.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY))
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .monospacedDigit()

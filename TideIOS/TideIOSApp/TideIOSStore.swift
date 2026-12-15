@@ -47,6 +47,7 @@ final class TideIOSStore {
     var isOffline = false
     var errorMessage: String?
     var connectionTestMessage: String?
+    var isPresentingBillSheet = false
 
     private var notifiedResetDates: [String: Date?] = [:]
 

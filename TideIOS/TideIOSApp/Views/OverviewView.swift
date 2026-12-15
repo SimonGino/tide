@@ -455,8 +455,11 @@ struct OverviewView: View {
     // MARK: - Burn Rhythm Chart
 
     private func burnChartCard(_ overview: RemoteOverviewResponse) -> some View {
-        let buckets = chartMode == .hourlyToday ? overview.hourlyToday : overview.dailyLast7Days
+        let isHourly = chartMode == .hourlyToday
+        let buckets = isHourly ? overview.hourlyToday : overview.dailyLast7Days
         let scale = (store.currency == .cny) ? (store.effectiveFXRateCNY ?? 1.0) : 1.0
+        let labelLookup = TideChartAxis.labelLookup(for: buckets)
+        let ticks = TideChartAxis.tickDates(for: buckets, isHourly: isHourly, maxDailyTicks: 5)
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -474,17 +477,34 @@ struct OverviewView: View {
 
             Chart(buckets) { bucket in
                 BarMark(
-                    x: .value("时间", bucket.label),
+                    x: .value("时间", bucket.bucketStart, unit: isHourly ? .hour : .day),
                     y: .value("费用", bucket.totals.costUSD * scale)
                 )
                 .foregroundStyle(Color.accentColor.gradient)
                 .cornerRadius(4)
             }
+            .id(chartMode)
             .chartXAxis {
-                if chartMode == .hourlyToday {
-                    AxisMarks(values: ["00:00", "06:00", "12:00", "18:00", "23:00"])
+                if isHourly {
+                    AxisMarks(values: ticks) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let date = value.as(Date.self) {
+                                Text(TideChartAxis.labelText(for: date, lookup: labelLookup, isHourly: true))
+                            }
+                        }
+                    }
                 } else {
-                    AxisMarks()
+                    AxisMarks(values: .stride(by: .day, count: 1)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel(centered: true) {
+                            if let date = value.as(Date.self) {
+                                Text(TideChartAxis.labelText(for: date, lookup: labelLookup, isHourly: false))
+                            }
+                        }
+                    }
                 }
             }
             .chartYAxis {

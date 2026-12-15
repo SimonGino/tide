@@ -140,45 +140,36 @@ struct AnalyticsView: View {
                 .controlSize(.small)
             }
 
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 4) {
-                        ForEach(Array(weeks.enumerated()), id: \.offset) { weekIdx, week in
-                            VStack(spacing: 4) {
-                                ForEach(0..<7, id: \.self) { rowIdx in
-                                    if let day = week[rowIdx] {
-                                        let isSelected = selectedHeatmapDay?.dateKey == day.dateKey
-                                        Button {
-                                            withAnimation(.easeInOut(duration: 0.14)) {
-                                                selectedHeatmapDay = isSelected ? nil : day
-                                            }
-                                        } label: {
-                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                                .fill(heatmapCellColor(costUSD: day.costUSD, maxCost: heatmap.maxDayCostUSD))
-                                                .frame(width: 13, height: 13)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                                        .strokeBorder(isSelected ? Color.primary : .clear, lineWidth: 1.5)
-                                                )
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        Color.clear
-                                            .frame(width: 13, height: 13)
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+                    VStack(spacing: 4) {
+                        ForEach(0..<7, id: \.self) { rowIdx in
+                            if let day = week[rowIdx] {
+                                let isSelected = selectedHeatmapDay?.dateKey == day.dateKey
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.14)) {
+                                        selectedHeatmapDay = isSelected ? nil : day
                                     }
+                                } label: {
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(heatmapCellColor(costUSD: day.costUSD, maxCost: heatmap.maxDayCostUSD))
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .strokeBorder(isSelected ? Color.primary : .clear, lineWidth: 1.5)
+                                        )
                                 }
+                                .buttonStyle(.plain)
+                            } else {
+                                Color.clear
+                                    .aspectRatio(1, contentMode: .fit)
                             }
-                            .id(weekIdx)
                         }
                     }
-                    .padding(.vertical, 2)
-                }
-                .onAppear {
-                    if !weeks.isEmpty {
-                        proxy.scrollTo(weeks.count - 1, anchor: .trailing)
-                    }
+                    .frame(maxWidth: .infinity)
                 }
             }
+            .padding(.vertical, 2)
 
             if let day = selectedHeatmapDay {
                 HStack(spacing: 10) {
@@ -360,25 +351,46 @@ struct AnalyticsView: View {
 
     private func trendChartCard(_ analytics: RemoteAnalyticsResponse) -> some View {
         let scale = (store.currency == .cny) ? (store.effectiveFXRateCNY ?? 1.0) : 1.0
+        let isHourly = analytics.range == .day1
+        let series = analytics.series
+        let labelLookup = TideChartAxis.labelLookup(for: series)
+        let ticks = TideChartAxis.tickDates(for: series, isHourly: isHourly, maxDailyTicks: 5)
+        let useAllDailyCentered = !isHourly && series.count <= 7
+
         return VStack(alignment: .leading, spacing: 10) {
-            Text(analytics.range == .day1 ? "分时消耗趋势" : "每日消耗趋势")
+            Text(isHourly ? "分时消耗趋势" : "每日消耗趋势")
                 .font(.headline)
 
-            Chart(analytics.series) { bucket in
+            Chart(series) { bucket in
                 BarMark(
-                    x: .value("时间", bucket.label),
+                    x: .value("时间", bucket.bucketStart, unit: isHourly ? .hour : .day),
                     y: .value("费用", bucket.totals.costUSD * scale)
                 )
                 .foregroundStyle(Color.accentColor.gradient)
-                .cornerRadius(4)
+                .cornerRadius(series.count > 14 ? 3 : 4)
             }
+            .id(analytics.range)
             .chartXAxis {
-                if analytics.range == .day1 {
-                    AxisMarks(values: ["00:00", "06:00", "12:00", "18:00", "23:00"])
-                } else if analytics.range == .day30 {
-                    AxisMarks(values: .automatic(desiredCount: 5))
+                if useAllDailyCentered {
+                    AxisMarks(values: .stride(by: .day, count: 1)) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel(centered: true) {
+                            if let date = value.as(Date.self) {
+                                Text(TideChartAxis.labelText(for: date, lookup: labelLookup, isHourly: false))
+                            }
+                        }
+                    }
                 } else {
-                    AxisMarks()
+                    AxisMarks(values: ticks) { value in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let date = value.as(Date.self) {
+                                Text(TideChartAxis.labelText(for: date, lookup: labelLookup, isHourly: isHourly))
+                            }
+                        }
+                    }
                 }
             }
             .chartYAxis {
