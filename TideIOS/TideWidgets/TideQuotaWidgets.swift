@@ -334,6 +334,12 @@ struct TideHomeSummaryWidgetView: View {
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
+                Button(intent: RefreshTideWidgetIntent()) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -441,9 +447,18 @@ struct TideHomeSummaryWidgetView: View {
 
             // Right: Today equivalent burn + 7-day mini bar chart
             VStack(alignment: .leading, spacing: 6) {
-                Text("今日燃烧")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("今日燃烧")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(intent: RefreshTideWidgetIntent()) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Text(TideIOSStyle.currencyText(
                     usd: overview.hero.todayCostUSD,

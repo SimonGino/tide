@@ -73,6 +73,28 @@ public struct ModelPriceSpec: Codable, Equatable, Sendable {
             + Double(safeCacheWrite) * cwRate
             + Double(safeCacheWrite1h) * cw1hRate) / million
     }
+
+    /// Computes USD saved by serving `cacheRead` tokens from prompt cache instead of full input pricing.
+    public func cacheSavingsUSD(
+        input: Int,
+        cacheRead: Int,
+        cacheWrite: Int,
+        cacheWrite1h: Int = 0
+    ) -> Double {
+        let safeCacheRead = max(0, cacheRead)
+        guard safeCacheRead > 0 else { return 0 }
+        let safeIn = max(0, input)
+        let safeCacheWrite = max(0, cacheWrite)
+        let safeCacheWrite1h = max(0, cacheWrite1h)
+
+        let totalPromptContext = safeIn + safeCacheRead + safeCacheWrite + safeCacheWrite1h
+        let useHighTier = contextTierThreshold.map { totalPromptContext > $0 } ?? false
+
+        let inRate = useHighTier ? (tierInputPerMillion ?? inputPerMillion) : inputPerMillion
+        let crRate = useHighTier ? (tierCacheReadPerMillion ?? cacheReadPerMillion) : cacheReadPerMillion
+        let deltaPerMillion = max(0.0, inRate - crRate)
+        return (Double(safeCacheRead) * deltaPerMillion) / 1_000_000.0
+    }
 }
 
 /// Strictly read-only pricing catalog backed by Magpie's local cache (`~/.cache/magpie/models.json` & `fxrate.json`).

@@ -5,6 +5,8 @@ import TideModels
 struct AnalyticsView: View {
     @Bindable var store: TideIOSStore
     @State private var breakdownDimension: BreakdownDimension = .agent
+    @State private var selectedHeatmapDay: HeatmapDayItem?
+    @State private var billRequest: BillPresentationRequest?
 
     private enum BreakdownDimension: String, CaseIterable, Identifiable {
         case agent = "工具"
@@ -31,6 +33,9 @@ struct AnalyticsView: View {
 
                     if let analytics = store.currentAnalytics {
                         summaryKPIStrip(analytics)
+                        if let heatmap = store.heatmap {
+                            heatmapCard(heatmap)
+                        }
                         trendChartCard(analytics)
                         breakdownCard(analytics)
                         if !analytics.topSessions.isEmpty {
@@ -44,7 +49,7 @@ struct AnalyticsView: View {
                         ContentUnavailableView(
                             "尚未连接 Mac",
                             systemImage: "chart.xyaxis.line",
-                            description: Text("请先在「设置」中配置 Tailscale 地址和配对 Token。")
+                            description: Text("请先在「设置」中配置 Mac 服务地址和配对 Token。")
                         )
                         .padding(.top, 50)
                     } else {
@@ -58,6 +63,18 @@ struct AnalyticsView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("消耗分析")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        billRequest = BillPresentationRequest(
+                            dateKey: nil,
+                            periodKind: store.selectedRange == .day1 ? .daily : .weekly
+                        )
+                    } label: {
+                        Label("生成账单", systemImage: "doc.text.image")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .disabled(!store.isConfigured)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         store.currency = (store.currency == .usd) ? .cny : .usd
@@ -78,27 +95,246 @@ struct AnalyticsView: View {
                     await store.refreshAnalytics(for: store.selectedRange)
                 }
             }
+            .sheet(item: $billRequest) { req in
+                DailyBillSheet(
+                    store: store,
+                    initialDateKey: req.dateKey,
+                    initialPeriodKind: req.periodKind
+                )
+            }
+        }
+    }
+
+    // MARK: - 90-Day Burn Heatmap
+
+    private func heatmapCard(_ heatmap: RemoteHeatmapResponse) -> some View {
+        let weeks = chunkHeatmapIntoWeeks(heatmap.days)
+        let fx = heatmap.fxRateCNY ?? store.effectiveFXRateCNY
+        let savedText = TideIOSStyle.currencyText(
+            usd: heatmap.totalCacheSavingsUSD,
+            currency: store.currency,
+            fxRateCNY: fx
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("90 天算力热力图")
+                        .font(.headline)
+                    Text("活跃 \(heatmap.activeDays) 天 · 连续 \(heatmap.currentStreakDays) 天 · 缓存省 \(savedText)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Spacer()
+                Button {
+                    billRequest = BillPresentationRequest(
+                        dateKey: selectedHeatmapDay?.dateKey,
+                        periodKind: selectedHeatmapDay == nil ? .weekly : .daily
+                    )
+                } label: {
+                    Label("账单", systemImage: "doc.text.image")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 4) {
+                        ForEach(Array(weeks.enumerated()), id: \.offset) { weekIdx, week in
+                            VStack(spacing: 4) {
+                                ForEach(0..<7, id: \.self) { rowIdx in
+                                    if let day = week[rowIdx] {
+                                        let isSelected = selectedHeatmapDay?.dateKey == day.dateKey
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.14)) {
+                                                selectedHeatmapDay = isSelected ? nil : day
+                                            }
+                                        } label: {
+                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                .fill(heatmapCellColor(costUSD: day.costUSD, maxCost: heatmap.maxDayCostUSD))
+                                                .frame(width: 13, height: 13)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                        .strokeBorder(isSelected ? Color.primary : .clear, lineWidth: 1.5)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        Color.clear
+                                            .frame(width: 13, height: 13)
+                                    }
+                                }
+                            }
+                            .id(weekIdx)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onAppear {
+                    if !weeks.isEmpty {
+                        proxy.scrollTo(weeks.count - 1, anchor: .trailing)
+                    }
+                }
+            }
+
+            if let day = selectedHeatmapDay {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(day.dateKey)
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                            if let model = day.topModel {
+                                Text(model)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Text("\(TideIOSStyle.currencyText(usd: day.costUSD, currency: store.currency, fxRateCNY: fx)) · \(QuotaFormatter.compactTokenString(day.totalTokens)) Token · \(day.calls) 次")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    Button("生成当日账单") {
+                        billRequest = BillPresentationRequest(dateKey: day.dateKey, periodKind: .daily)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                HStack(spacing: 6) {
+                    Text("点击任意日期可生成当日分享账单")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Text("低")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                    ForEach([0.0, 0.2, 0.45, 0.72, 1.0], id: \.self) { level in
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(heatmapCellColor(costUSD: level, maxCost: 1.0))
+                            .frame(width: 10, height: 10)
+                    }
+                    Text("高")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func chunkHeatmapIntoWeeks(_ days: [HeatmapDayItem]) -> [[HeatmapDayItem?]] {
+        guard let first = days.first else { return [] }
+        let cal = Calendar.current
+        // Sunday = 1 ... Saturday = 7 -> 0...6
+        let leadingPad = max(0, cal.component(.weekday, from: first.dayStart) - 1)
+        var padded: [HeatmapDayItem?] = Array(repeating: nil, count: leadingPad) + days.map { Optional($0) }
+        while padded.count % 7 != 0 {
+            padded.append(nil)
+        }
+        var weeks: [[HeatmapDayItem?]] = []
+        for idx in stride(from: 0, to: padded.count, by: 7) {
+            weeks.append(Array(padded[idx..<min(idx + 7, padded.count)]))
+        }
+        return weeks
+    }
+
+    private func heatmapCellColor(costUSD: Double, maxCost: Double) -> Color {
+        guard costUSD > 0.001, maxCost > 0 else {
+            return Color(.systemGray5)
+        }
+        let ratio = min(1.0, max(0.0, costUSD / maxCost))
+        switch ratio {
+        case ..<0.20:
+            return Color(red: 0.56, green: 0.84, blue: 0.94).opacity(0.65)
+        case ..<0.45:
+            return Color(red: 0.28, green: 0.70, blue: 0.88)
+        case ..<0.75:
+            return Color(red: 0.12, green: 0.52, blue: 0.82)
+        default:
+            return Color(red: 0.06, green: 0.34, blue: 0.66)
         }
     }
 
     // MARK: - KPI Strip
 
     private func summaryKPIStrip(_ analytics: RemoteAnalyticsResponse) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-            kpiTile(
-                title: "估算等价费用",
-                value: TideIOSStyle.currencyText(
-                    usd: analytics.totals.costUSD,
-                    currency: store.currency,
-                    fxRateCNY: store.effectiveFXRateCNY
-                ),
-                subtitle: "\(analytics.totals.calls) 次请求"
-            )
-            kpiTile(
-                title: "总 Token",
-                value: QuotaFormatter.compactTokenString(analytics.totals.totalTokens),
-                subtitle: "输入 \(QuotaFormatter.compactTokenString(analytics.totals.inputTokens)) · 输出 \(QuotaFormatter.compactTokenString(analytics.totals.outputTokens))"
-            )
+        VStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                kpiTile(
+                    title: "估算等价费用",
+                    value: TideIOSStyle.currencyText(
+                        usd: analytics.totals.costUSD,
+                        currency: store.currency,
+                        fxRateCNY: store.effectiveFXRateCNY
+                    ),
+                    subtitle: "\(analytics.totals.calls) 次请求"
+                )
+                kpiTile(
+                    title: "总 Token",
+                    value: QuotaFormatter.compactTokenString(analytics.totals.totalTokens),
+                    subtitle: "输入 \(QuotaFormatter.compactTokenString(analytics.totals.inputTokens)) · 输出 \(QuotaFormatter.compactTokenString(analytics.totals.outputTokens))"
+                )
+            }
+
+            if analytics.totals.cacheSavingsUSD > 0.01 {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
+                        .font(.title3)
+                        .foregroundStyle(.green)
+                        .frame(width: 34, height: 34)
+                        .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Prompt Cache 省下")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(TideIOSStyle.currencyText(
+                                usd: analytics.totals.cacheSavingsUSD,
+                                currency: store.currency,
+                                fxRateCNY: store.effectiveFXRateCNY
+                            ))
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.green)
+                            .monospacedDigit()
+
+                            if let saveRate = analytics.totals.cacheSavingsRate {
+                                Text("节省 \(QuotaFormatter.percentString(saveRate * 100))")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
+
+                    Spacer()
+
+                    Button("分享战报") {
+                        billRequest = BillPresentationRequest(
+                            dateKey: nil,
+                            periodKind: store.selectedRange == .day1 ? .daily : .weekly
+                        )
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
         }
     }
 

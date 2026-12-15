@@ -39,6 +39,8 @@ final class TideIOSStore {
     var selectedRange: AnalyticsRange = .day7
     var overview: RemoteOverviewResponse?
     var analyticsByRange: [AnalyticsRange: RemoteAnalyticsResponse] = [:]
+    var heatmap: RemoteHeatmapResponse?
+    var billCache: [String: RemoteBillResponse] = [:]
     var lastSyncedAt: Date?
     var isLoading = false
     var isTriggeringRemoteRefresh = false
@@ -133,16 +135,22 @@ final class TideIOSStore {
         do {
             async let overviewTask = client.fetchOverview()
             async let analyticsTask = client.fetchAnalytics(range: range, sessionLimit: 10)
+            async let heatmapTask = try? client.fetchHeatmap(days: 90)
             let (freshOverview, freshAnalytics) = try await (overviewTask, analyticsTask)
+            let freshHeatmap = await heatmapTask
 
             overview = freshOverview
             analyticsByRange[range] = freshAnalytics
+            if let freshHeatmap {
+                heatmap = freshHeatmap
+            }
+            billCache.removeAll()
             lastSyncedAt = Date()
             UserDefaults.standard.set(lastSyncedAt?.timeIntervalSince1970, forKey: Keys.lastSyncedAt)
             isOffline = false
             errorMessage = nil
 
-            saveDiskCache(overview: freshOverview, analytics: freshAnalytics, range: range)
+            saveDiskCache(overview: freshOverview, analytics: freshAnalytics, heatmap: freshHeatmap ?? heatmap, range: range)
             evaluateFallbackLocalNotifications(snapshots: freshOverview.snapshots)
             WidgetCenter.shared.reloadAllTimelines()
         } catch let apiError as TideAPIError {
@@ -164,7 +172,11 @@ final class TideIOSStore {
             analyticsByRange[range] = fresh
             isOffline = false
             errorMessage = nil
-            saveDiskCache(overview: overview, analytics: fresh, range: range)
+            let freshHeatmap = try? await client.fetchHeatmap(days: 90)
+            if let freshHeatmap {
+                heatmap = freshHeatmap
+            }
+            saveDiskCache(overview: overview, analytics: fresh, heatmap: freshHeatmap ?? heatmap, range: range)
         } catch let apiError as TideAPIError {
             isOffline = apiError.isConnectionFailure
             errorMessage = apiError.localizedDescription
@@ -187,12 +199,17 @@ final class TideIOSStore {
             UserDefaults.standard.set(lastSyncedAt?.timeIntervalSince1970, forKey: Keys.lastSyncedAt)
             isOffline = false
             errorMessage = nil
-            saveDiskCache(overview: freshOverview, analytics: analyticsByRange[selectedRange], range: selectedRange)
+            billCache.removeAll()
+            saveDiskCache(overview: freshOverview, analytics: analyticsByRange[selectedRange], heatmap: heatmap, range: selectedRange)
             evaluateFallbackLocalNotifications(snapshots: freshOverview.snapshots)
-            // Also refresh active analytics tab silently
+            // Also refresh active analytics & heatmap silently
             if let freshAnalytics = try? await client.fetchAnalytics(range: selectedRange, sessionLimit: 10) {
                 analyticsByRange[selectedRange] = freshAnalytics
-                saveDiskCache(overview: freshOverview, analytics: freshAnalytics, range: selectedRange)
+                let freshHeatmap = try? await client.fetchHeatmap(days: 90)
+                if let freshHeatmap {
+                    heatmap = freshHeatmap
+                }
+                saveDiskCache(overview: freshOverview, analytics: freshAnalytics, heatmap: freshHeatmap ?? heatmap, range: selectedRange)
             }
         } catch let apiError as TideAPIError {
             isOffline = apiError.isConnectionFailure
@@ -225,9 +242,34 @@ final class TideIOSStore {
         }
     }
 
+    func fetchBill(dateKey: String?, period: BillPeriodKind) async -> RemoteBillResponse? {
+        let cacheKey = "\(period.rawValue)|\(dateKey ?? "today")"
+        guard isConfigured else {
+            return billCache[cacheKey]
+        }
+        let client = TideAPIClient(config: pairingConfig)
+        do {
+            let fresh = try await client.fetchBill(dateKey: dateKey, period: period)
+            billCache[cacheKey] = fresh
+            isOffline = false
+            errorMessage = nil
+            return fresh
+        } catch let apiError as TideAPIError {
+            isOffline = apiError.isConnectionFailure
+            errorMessage = apiError.localizedDescription
+            return billCache[cacheKey]
+        } catch {
+            isOffline = true
+            errorMessage = error.localizedDescription
+            return billCache[cacheKey]
+        }
+    }
+
     func clearCache() {
         overview = nil
         analyticsByRange.removeAll()
+        heatmap = nil
+        billCache.removeAll()
         lastSyncedAt = nil
         UserDefaults.standard.removeObject(forKey: Keys.lastSyncedAt)
         if let dir = cacheDirectoryURL() {
@@ -304,11 +346,18 @@ final class TideIOSStore {
                 self.analyticsByRange[range] = cached
             }
         }
+
+        let heatmapURL = dir.appendingPathComponent("heatmap.json")
+        if let data = try? Data(contentsOf: heatmapURL),
+           let cached = try? decoder.decode(RemoteHeatmapResponse.self, from: data) {
+            self.heatmap = cached
+        }
     }
 
     private func saveDiskCache(
         overview: RemoteOverviewResponse?,
         analytics: RemoteAnalyticsResponse?,
+        heatmap: RemoteHeatmapResponse?,
         range: AnalyticsRange
     ) {
         guard let dir = cacheDirectoryURL() else { return }
@@ -322,6 +371,9 @@ final class TideIOSStore {
         }
         if let analytics, let data = try? encoder.encode(analytics) {
             try? data.write(to: dir.appendingPathComponent("analytics-\(range.rawValue).json"), options: .atomic)
+        }
+        if let heatmap, let data = try? encoder.encode(heatmap) {
+            try? data.write(to: dir.appendingPathComponent("heatmap.json"), options: .atomic)
         }
     }
 }

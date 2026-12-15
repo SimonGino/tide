@@ -17,6 +17,7 @@
 		AA1000070000000000000001 /* AnalyticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000070000000000000001 /* AnalyticsView.swift */; };
 		AA1000080000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000080000000000000001 /* SettingsView.swift */; };
 		AA1000120000000000000001 /* QRScannerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000150000000000000001 /* QRScannerSheet.swift */; };
+		AA1000140000000000000001 /* DailyBillSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000190000000000000001 /* DailyBillSheet.swift */; };
 		AA1000090000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA2000090000000000000001 /* Assets.xcassets */; };
 		AA1000100000000000000001 /* TideModels in Frameworks */ = {isa = PBXBuildFile; productRef = AA8000010000000000000001 /* TideModels */; };
 		AA1000110000000000000001 /* TideWidgetsExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AA2000210000000000000001 /* TideWidgetsExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -67,6 +68,7 @@
 		AA2000070000000000000001 /* AnalyticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsView.swift; sourceTree = "<group>"; };
 		AA2000080000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AA2000150000000000000001 /* QRScannerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerSheet.swift; sourceTree = "<group>"; };
+		AA2000190000000000000001 /* DailyBillSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyBillSheet.swift; sourceTree = "<group>"; };
 		AA2000090000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA2000100000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA2000110000000000000001 /* TideWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideWidgetsBundle.swift; sourceTree = "<group>"; };
@@ -138,6 +140,7 @@
 				AA2000070000000000000001 /* AnalyticsView.swift */,
 				AA2000080000000000000001 /* SettingsView.swift */,
 				AA2000150000000000000001 /* QRScannerSheet.swift */,
+				AA2000190000000000000001 /* DailyBillSheet.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -282,6 +285,7 @@
 				AA1000070000000000000001 /* AnalyticsView.swift in Sources */,
 				AA1000080000000000000001 /* SettingsView.swift in Sources */,
 				AA1000120000000000000001 /* QRScannerSheet.swift in Sources */,
+				AA1000140000000000000001 /* DailyBillSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

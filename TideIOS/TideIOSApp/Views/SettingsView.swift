@@ -20,7 +20,7 @@ struct SettingsView: View {
                             .font(.body.weight(.semibold))
                     }
 
-                    TextField("https://mac.tailnet.ts.net:18421", text: $store.serverURL)
+                    TextField("http://192.168.x.x:18421 或 http://100.x.x.x:18421", text: $store.serverURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -59,9 +59,9 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("Mac 远程服务（Tailscale）")
+                    Text("Mac 远程服务")
                 } footer: {
-                    Text("在 Mac 端 Tide「网络与隐私」开启本机只读 API 并执行 tailscale serve 命令，再将 Tailscale HTTPS 地址与配对 Token 填入此处。Token 安全保存于 iOS Keychain。")
+                    Text("在 Mac 端 Tide「网络与隐私」开启只读 API 服务，扫码或填入局域网 / Tailscale / ZeroTier / WireGuard 等组网地址与配对 Token 即可连接。Token 安全保存于 iOS Keychain。")
                 }
 
                 Section {

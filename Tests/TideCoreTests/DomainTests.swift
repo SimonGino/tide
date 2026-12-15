@@ -171,16 +171,19 @@ struct DomainTests {
         #expect(prefs.allowClaudeKeychainRead == true)
         #expect(prefs.lowThresholdPercent == 20)
         #expect(prefs.proxyMode == .system)
+        #expect(prefs.remoteServerBindScope == .lanAndMesh)
 
         let legacyCustomProxyJSON = Data("""
         {
           "accounts": [],
-          "proxyURL": "http://127.0.0.1:7890"
+          "proxyURL": "http://127.0.0.1:7890",
+          "remoteServerBindScope": "loopback"
         }
         """.utf8)
         let customPrefs = try JSONDecoder().decode(TidePreferences.self, from: legacyCustomProxyJSON)
         #expect(customPrefs.proxyMode == .custom)
         #expect(customPrefs.proxyURL == "http://127.0.0.1:7890")
+        #expect(customPrefs.remoteServerBindScope == .loopbackOnly)
     }
 
     @Test("QuotaDisplayMode and MenuBarQuotaResolver compute remaining/used percentages and low state")

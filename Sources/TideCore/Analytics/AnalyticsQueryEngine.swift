@@ -107,6 +107,7 @@ public struct AnalyticsQueryEngine: Sendable {
             tightestWillExhaustBeforeReset: tightestDelta?.willExhaustBeforeReset ?? false,
             tightestEstimatedMinutesToExhaustion: tightestDelta?.estimatedMinutesToExhaustion,
             todayCostUSD: todayTotals.costUSD,
+            todayCacheSavingsUSD: todayTotals.cacheSavingsUSD,
             todayCalls: todayTotals.calls,
             todayEffectiveTokens: todayTotals.effectiveTokens,
             todayTotalTokens: todayTotals.totalTokens,
@@ -338,6 +339,7 @@ public struct AnalyticsQueryEngine: Sendable {
 
         let formatter = DateFormatter()
         formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "MM-dd"
 
@@ -378,5 +380,382 @@ public struct AnalyticsQueryEngine: Sendable {
             }
             return lhs.totals.calls > rhs.totals.calls
         }
+    }
+
+    // MARK: - Heatmap & Shareable AI Bill
+
+    public func buildHeatmap(
+        days requestedDays: Int = 90,
+        fxRateCNY: Double?,
+        now: Date? = nil,
+        calendar: Calendar = .current
+    ) async -> RemoteHeatmapResponse {
+        let dayCount = min(max(requestedDays, 7), 365)
+        let referenceNow = now ?? clock.now()
+        let todayStart = calendar.startOfDay(for: referenceNow)
+        let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart.addingTimeInterval(86_400)
+        let startDay = calendar.date(byAdding: .day, value: -(dayCount - 1), to: todayStart)
+            ?? todayStart.addingTimeInterval(-Double(dayCount - 1) * 86_400)
+
+        let rows = await store.fetchHourlyRows(
+            from: Int64(startDay.timeIntervalSince1970),
+            to: Int64(tomorrowStart.timeIntervalSince1970)
+        )
+
+        struct DayAccum {
+            var costUSD: Double = 0
+            var cacheSavingsUSD: Double = 0
+            var totalTokens: Int = 0
+            var calls: Int = 0
+            var modelCost: [String: Double] = [:]
+            var agentCost: [String: Double] = [:]
+        }
+
+        var byDayEpoch: [Int64: DayAccum] = [:]
+        for row in rows {
+            let dayStart = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(row.hourEpoch)))
+            let key = Int64(dayStart.timeIntervalSince1970)
+            var acc = byDayEpoch[key] ?? DayAccum()
+            acc.costUSD += row.totals.costUSD
+            acc.cacheSavingsUSD += row.totals.cacheSavingsUSD
+            acc.totalTokens += row.totals.totalTokens
+            acc.calls += row.totals.calls
+            acc.modelCost[row.model, default: 0] += row.totals.costUSD
+            acc.agentCost[row.agent, default: 0] += row.totals.costUSD
+            byDayEpoch[key] = acc
+        }
+
+        let keyFormatter = DateFormatter()
+        keyFormatter.calendar = calendar
+        keyFormatter.timeZone = calendar.timeZone
+        keyFormatter.locale = Locale(identifier: "en_US_POSIX")
+        keyFormatter.dateFormat = "yyyy-MM-dd"
+
+        var items: [HeatmapDayItem] = []
+        items.reserveCapacity(dayCount)
+
+        var activeDays = 0
+        var totalCostUSD = 0.0
+        var totalCacheSavingsUSD = 0.0
+        var totalTokens = 0
+        var maxDayCostUSD = 0.0
+        var longestStreak = 0
+        var runningStreak = 0
+
+        for offset in 0..<dayCount {
+            guard let dayDate = calendar.date(byAdding: .day, value: offset, to: startDay) else { continue }
+            let epoch = Int64(dayDate.timeIntervalSince1970)
+            let dateKey = keyFormatter.string(from: dayDate)
+            let acc = byDayEpoch[epoch]
+
+            let cost = acc?.costUSD ?? 0
+            let savings = acc?.cacheSavingsUSD ?? 0
+            let tokens = acc?.totalTokens ?? 0
+            let calls = acc?.calls ?? 0
+            let topModel = acc?.modelCost.max(by: { $0.value < $1.value })?.key
+            let topAgent = acc?.agentCost.max(by: { $0.value < $1.value })?.key
+
+            if calls > 0 {
+                activeDays += 1
+                runningStreak += 1
+                longestStreak = max(longestStreak, runningStreak)
+            } else {
+                runningStreak = 0
+            }
+
+            totalCostUSD += cost
+            totalCacheSavingsUSD += savings
+            totalTokens += tokens
+            maxDayCostUSD = max(maxDayCostUSD, cost)
+
+            items.append(HeatmapDayItem(
+                dateKey: dateKey,
+                dayStart: dayDate,
+                costUSD: cost,
+                cacheSavingsUSD: savings,
+                totalTokens: tokens,
+                calls: calls,
+                topModel: topModel,
+                topAgent: topAgent
+            ))
+        }
+
+        // Current streak: consecutive active days ending today (or yesterday if today hasn't started yet).
+        var currentStreak = 0
+        var idx = items.count - 1
+        if idx >= 0 && items[idx].calls == 0 {
+            idx -= 1
+        }
+        while idx >= 0 && items[idx].calls > 0 {
+            currentStreak += 1
+            idx -= 1
+        }
+
+        return RemoteHeatmapResponse(
+            generatedAt: referenceNow,
+            days: items,
+            activeDays: activeDays,
+            currentStreakDays: currentStreak,
+            longestStreakDays: longestStreak,
+            totalCostUSD: totalCostUSD,
+            totalCacheSavingsUSD: totalCacheSavingsUSD,
+            totalTokens: totalTokens,
+            maxDayCostUSD: maxDayCostUSD,
+            fxRateCNY: fxRateCNY
+        )
+    }
+
+    public func buildBill(
+        dateKey rawDateKey: String? = nil,
+        periodKind: BillPeriodKind = .daily,
+        fxRateCNY: Double?,
+        now: Date? = nil,
+        calendar: Calendar = .current
+    ) async -> RemoteBillResponse {
+        let referenceNow = now ?? clock.now()
+        let keyFormatter = DateFormatter()
+        keyFormatter.calendar = calendar
+        keyFormatter.timeZone = calendar.timeZone
+        keyFormatter.locale = Locale(identifier: "en_US_POSIX")
+        keyFormatter.dateFormat = "yyyy-MM-dd"
+
+        let targetDayStart: Date
+        if let rawDateKey, let parsed = keyFormatter.date(from: rawDateKey.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            targetDayStart = calendar.startOfDay(for: parsed)
+        } else {
+            targetDayStart = calendar.startOfDay(for: referenceNow)
+        }
+        let resolvedDateKey = keyFormatter.string(from: targetDayStart)
+        let endExclusive = calendar.date(byAdding: .day, value: 1, to: targetDayStart)
+            ?? targetDayStart.addingTimeInterval(86_400)
+
+        let periodStart: Date
+        switch periodKind {
+        case .daily:
+            periodStart = targetDayStart
+        case .weekly:
+            periodStart = calendar.date(byAdding: .day, value: -6, to: targetDayStart)
+                ?? targetDayStart.addingTimeInterval(-6 * 86_400)
+        }
+
+        let prior7Start = calendar.date(byAdding: .day, value: -7, to: periodStart)
+            ?? periodStart.addingTimeInterval(-7 * 86_400)
+
+        let allRows = await store.fetchHourlyRows(
+            from: Int64(prior7Start.timeIntervalSince1970),
+            to: Int64(endExclusive.timeIntervalSince1970)
+        )
+
+        let periodStartEpoch = Int64(periodStart.timeIntervalSince1970)
+        let periodRows = allRows.filter { $0.hourEpoch >= periodStartEpoch }
+        let priorRows = allRows.filter { $0.hourEpoch < periodStartEpoch }
+
+        var totals = UsageTotals.zero
+        var modelMap: [String: UsageTotals] = [:]
+        var agentMap: [String: UsageTotals] = [:]
+        var providerMap: [String: UsageTotals] = [:]
+        var lateNightCalls = 0
+
+        for row in periodRows {
+            totals.add(row.totals)
+            var m = modelMap[row.model] ?? .zero
+            m.add(row.totals)
+            modelMap[row.model] = m
+
+            var a = agentMap[row.agent] ?? .zero
+            a.add(row.totals)
+            agentMap[row.agent] = a
+
+            var p = providerMap[row.provider] ?? .zero
+            p.add(row.totals)
+            providerMap[row.provider] = p
+
+            let hour = calendar.component(.hour, from: Date(timeIntervalSince1970: TimeInterval(row.hourEpoch)))
+            if hour >= 23 || hour < 5 {
+                lateNightCalls += row.totals.calls
+            }
+        }
+
+        // Compute prior 7d average daily spend for ratio comparison.
+        var priorByDay: [Int64: Double] = [:]
+        for row in priorRows {
+            let d = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(row.hourEpoch)))
+            priorByDay[Int64(d.timeIntervalSince1970), default: 0] += row.totals.costUSD
+        }
+        let vsSevenDayRatio: Double? = {
+            guard !priorByDay.isEmpty else { return nil }
+            let avgDay = priorByDay.values.reduce(0, +) / Double(priorByDay.count)
+            guard avgDay > 0.01 else { return nil }
+            let baseline = periodKind == .weekly ? (avgDay * 7.0) : avgDay
+            return totals.costUSD / baseline
+        }()
+
+        let series: [TimeBucketUsage]
+        switch periodKind {
+        case .daily:
+            series = buildHourlyBuckets(rows: periodRows, dayStart: targetDayStart, calendar: calendar)
+        case .weekly:
+            series = buildDailyBuckets(rows: periodRows, startDay: periodStart, dayCount: 7, calendar: calendar)
+        }
+
+        let peakBucket = series.max { lhs, rhs in
+            if abs(lhs.totals.costUSD - rhs.totals.costUSD) > 0.0001 {
+                return lhs.totals.costUSD < rhs.totals.costUSD
+            }
+            return lhs.totals.calls < rhs.totals.calls
+        }
+        let peakLabel = (peakBucket?.totals.calls ?? 0) > 0 ? peakBucket?.label : nil
+        let peakCost = (peakBucket?.totals.calls ?? 0) > 0 ? peakBucket?.totals.costUSD : nil
+
+        let topModels = Array(buildBreakdown(from: modelMap, overall: totals).prefix(6))
+        let topAgents = Array(buildBreakdown(from: agentMap, overall: totals).prefix(5))
+        let topProviders = Array(buildBreakdown(from: providerMap, overall: totals).prefix(5))
+
+        let topSession = await store.fetchTopSessions(
+            fromDayEpoch: periodStartEpoch,
+            toDayEpoch: Int64(endExclusive.timeIntervalSince1970),
+            limit: 1
+        ).first
+
+        let (title, subtitle, receiptNumber) = Self.formatBillHeader(
+            periodKind: periodKind,
+            periodStart: periodStart,
+            targetDayStart: targetDayStart,
+            dateKey: resolvedDateKey,
+            calendar: calendar
+        )
+
+        let lateNightRatio = totals.calls > 0 ? Double(lateNightCalls) / Double(totals.calls) : 0
+        let (personaTitle, personaEmoji, personaTagline) = Self.classifyBillPersona(
+            periodKind: periodKind,
+            totals: totals,
+            agentCount: agentMap.count,
+            lateNightRatio: lateNightRatio,
+            vsSevenDayRatio: vsSevenDayRatio
+        )
+
+        let funFacts = Self.buildFunFacts(
+            totals: totals,
+            peakLabel: peakLabel,
+            periodKind: periodKind
+        )
+
+        return RemoteBillResponse(
+            generatedAt: referenceNow,
+            periodKind: periodKind,
+            dateKey: resolvedDateKey,
+            title: title,
+            subtitle: subtitle,
+            receiptNumber: receiptNumber,
+            totals: totals,
+            vsSevenDayRatio: vsSevenDayRatio,
+            peakBucketLabel: peakLabel,
+            peakBucketCostUSD: peakCost,
+            series: series,
+            topModels: topModels,
+            topAgents: topAgents,
+            topProviders: topProviders,
+            topSession: topSession,
+            personaTitle: personaTitle,
+            personaEmoji: personaEmoji,
+            personaTagline: personaTagline,
+            funFacts: funFacts,
+            fxRateCNY: fxRateCNY
+        )
+    }
+
+    private static func formatBillHeader(
+        periodKind: BillPeriodKind,
+        periodStart: Date,
+        targetDayStart: Date,
+        dateKey: String,
+        calendar: Calendar
+    ) -> (title: String, subtitle: String, receiptNumber: String) {
+        let compactDate = dateKey.replacingOccurrences(of: "-", with: "")
+        switch periodKind {
+        case .daily:
+            let comps = calendar.dateComponents([.year, .month, .day, .weekday], from: targetDayStart)
+            let weekdayNames = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+            let wd = (comps.weekday ?? 0) >= 1 && (comps.weekday ?? 0) <= 7 ? weekdayNames[comps.weekday!] : ""
+            let title = String(format: "%04d年%02d月%02d日", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
+            return (title, "\(wd) · AI 算力日账单", "TD-\(compactDate)")
+        case .weekly:
+            let fmt = DateFormatter()
+            fmt.calendar = calendar
+            fmt.timeZone = calendar.timeZone
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.dateFormat = "MM.dd"
+            let rangeText = "\(fmt.string(from: periodStart)) – \(fmt.string(from: targetDayStart))"
+            return ("AI 算力周战报", rangeText, "TW-\(compactDate)")
+        }
+    }
+
+    private static func classifyBillPersona(
+        periodKind: BillPeriodKind,
+        totals: UsageTotals,
+        agentCount: Int,
+        lateNightRatio: Double,
+        vsSevenDayRatio: Double?
+    ) -> (title: String, emoji: String, tagline: String) {
+        guard totals.calls > 0 else {
+            return ("平静海面", "🌊", "休养生息，算力满格待发")
+        }
+        let dailyScale = periodKind == .weekly ? (totals.costUSD / 7.0) : totals.costUSD
+        if lateNightRatio >= 0.25 {
+            return ("深夜炼丹师", "🦉", "凌晨屏幕微光里，代码与灵感齐飞")
+        }
+        if dailyScale >= 250 || (vsSevenDayRatio ?? 0) >= 1.8 {
+            return ("算力巨鲸", "🐋", "火力全开，直接拉满算力引擎")
+        }
+        if (totals.cacheHitRate ?? 0) >= 0.93 && totals.cacheSavingsUSD >= 50 {
+            return ("缓存魔术师", "⚡️", "超高缓存命中，把每一分算力花在刀刃上")
+        }
+        if agentCount >= 4 {
+            return ("多端指挥官", "🧭", "多 Agent 协同作战，游刃有余")
+        }
+        if (totals.reasoningRatio ?? 0) >= 0.50 {
+            return ("深度思考者", "🧠", "重度推理驱动，专啃硬核难题")
+        }
+        return ("稳健航海家", "⛵️", "节奏平稳，持续输出高质量代码")
+    }
+
+    private static func buildFunFacts(
+        totals: UsageTotals,
+        peakLabel: String?,
+        periodKind: BillPeriodKind
+    ) -> [BillFunFact] {
+        var facts: [BillFunFact] = []
+
+        // ~500,000 tokens ≈ 1 full-length sci-fi novel (~350k Chinese chars / ~375k English words)
+        if totals.totalTokens >= 50_000 {
+            let books = Double(totals.totalTokens) / 500_000.0
+            let booksText = books >= 10 ? String(format: "%.0f 本《三体》", books) : String(format: "%.1f 本《三体》", books)
+            facts.append(BillFunFact(
+                id: "books",
+                icon: "book.closed.fill",
+                label: "吞吐体量",
+                value: "约 \(booksText)"
+            ))
+        }
+
+        if let saveRate = totals.cacheSavingsRate, saveRate > 0.05 {
+            facts.append(BillFunFact(
+                id: "cache-save",
+                icon: "sparkles",
+                label: "缓存折扣",
+                value: "省下 \(QuotaFormatter.percentString(saveRate * 100)) 算力费"
+            ))
+        }
+
+        if let peakLabel {
+            facts.append(BillFunFact(
+                id: "peak",
+                icon: "flame.fill",
+                label: periodKind == .daily ? "最肝时段" : "峰值日期",
+                value: peakLabel
+            ))
+        }
+
+        return facts
     }
 }

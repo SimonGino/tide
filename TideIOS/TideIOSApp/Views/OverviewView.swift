@@ -6,6 +6,7 @@ struct OverviewView: View {
     @Bindable var store: TideIOSStore
     @State private var chartMode: ChartMode = .hourlyToday
     @State private var isShowingScanner = false
+    @State private var billRequest: BillPresentationRequest?
 
     private enum ChartMode: String, CaseIterable, Identifiable {
         case hourlyToday = "今日 24h"
@@ -54,7 +55,14 @@ struct OverviewView: View {
                             .background(.thinMaterial, in: Capsule())
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        billRequest = BillPresentationRequest(dateKey: nil, periodKind: .daily)
+                    } label: {
+                        Image(systemName: "doc.text.image")
+                    }
+                    .disabled(!store.isConfigured)
+
                     Button {
                         Task { await store.triggerRemoteMacRefresh() }
                     } label: {
@@ -70,6 +78,13 @@ struct OverviewView: View {
             }
             .refreshable {
                 await store.refreshAll()
+            }
+            .sheet(item: $billRequest) { req in
+                DailyBillSheet(
+                    store: store,
+                    initialDateKey: req.dateKey,
+                    initialPeriodKind: req.periodKind
+                )
             }
         }
     }
@@ -155,6 +170,31 @@ struct OverviewView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            if hero.todayCacheSavingsUSD > 0.01 {
+                Button {
+                    billRequest = BillPresentationRequest(dateKey: nil, periodKind: .daily)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(.green)
+                        Text("今日 Prompt Cache 已省 \(TideIOSStyle.currencyText(usd: hero.todayCacheSavingsUSD, currency: store.currency, fxRateCNY: store.effectiveFXRateCNY))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("生成账单")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(Color.green.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
             }
 
             HStack {

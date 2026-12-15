@@ -73,3 +73,14 @@ struct TideWidgetConfigIntent: WidgetConfigurationIntent {
         self.displayMode = displayMode
     }
 }
+
+struct RefreshTideWidgetIntent: AppIntent {
+    static var title: LocalizedStringResource { "刷新 Tide 小组件" }
+    static var description: IntentDescription {
+        IntentDescription("立即从 Mac 拉取最新额度与日耗快照。")
+    }
+
+    func perform() async throws -> some IntentResult {
+        return .result()
+    }
+}

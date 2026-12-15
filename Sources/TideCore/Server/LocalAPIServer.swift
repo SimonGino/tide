@@ -1,5 +1,6 @@
+import Darwin
+import Dispatch
 import Foundation
-import Network
 
 public struct LocalHTTPRequest: Equatable, Sendable {
     public let method: String
@@ -224,6 +225,8 @@ public protocol RemoteAPIDataProvider: Sendable {
     func healthResponse() async -> RemoteHealthResponse
     func overviewResponse() async -> RemoteOverviewResponse
     func analyticsResponse(range: AnalyticsRange, sessionLimit: Int) async -> RemoteAnalyticsResponse
+    func heatmapResponse(days: Int) async -> RemoteHeatmapResponse
+    func billResponse(dateKey: String?, periodKind: BillPeriodKind) async -> RemoteBillResponse
     func triggerManualRefresh() async -> RemoteOverviewResponse
 }
 
@@ -301,6 +304,39 @@ public actor LocalAPIRouter {
             let payload = await provider.analyticsResponse(range: range, sessionLimit: sessionLimit)
             return .json(payload)
 
+        case "/api/v1/heatmap":
+            guard request.method == "GET" else {
+                return .error(statusCode: 405, code: "method_not_allowed", message: "Use GET for /api/v1/heatmap.")
+            }
+            let days: Int
+            if let rawDays = request.queryItems["days"], let parsed = Int(rawDays) {
+                days = min(max(parsed, 7), 365)
+            } else {
+                days = 90
+            }
+            let payload = await provider.heatmapResponse(days: days)
+            return .json(payload)
+
+        case "/api/v1/bill":
+            guard request.method == "GET" else {
+                return .error(statusCode: 405, code: "method_not_allowed", message: "Use GET for /api/v1/bill.")
+            }
+            let periodKind: BillPeriodKind
+            if let rawPeriod = request.queryItems["period"], !rawPeriod.isEmpty {
+                guard let parsed = BillPeriodKind(rawValue: rawPeriod.lowercased()) else {
+                    return .error(statusCode: 400, code: "invalid_period", message: "Expected period in {daily, weekly}.")
+                }
+                periodKind = parsed
+            } else {
+                periodKind = .daily
+            }
+            let dateKey = request.queryItems["date"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let payload = await provider.billResponse(
+                dateKey: (dateKey?.isEmpty == false) ? dateKey : nil,
+                periodKind: periodKind
+            )
+            return .json(payload)
+
         case "/api/v1/refresh":
             guard request.method == "POST" else {
                 return .error(statusCode: 405, code: "method_not_allowed", message: "Use POST for /api/v1/refresh.")
@@ -342,132 +378,244 @@ public enum LocalAPIServerError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Lightweight HTTP/1.1 server using `Network.framework` (`NWListener`).
-/// Strictly binds to `127.0.0.1` so external exposure happens exclusively via `tailscale serve`.
+/// Lightweight HTTP/1.1 server built on non-blocking POSIX TCP sockets + GCD `DispatchSource`.
+/// Uses BSD sockets rather than `NWListener` so incoming connections over macOS `utun` VPN interfaces
+/// (Tailscale, WireGuard, ZeroTier, EasyTier) work alongside LAN (`en*`) and loopback (`127.0.0.1`).
 public actor LocalAPIServer {
     private let router: LocalAPIRouter
     private let queue = DispatchQueue(label: "com.tide.local-api-server", qos: .utility)
-    private var listener: NWListener?
+    private var acceptSource: DispatchSourceRead?
     private var activePort: UInt16?
+    private var activeBindScope: RemoteServerBindScope?
 
     public init(router: LocalAPIRouter) {
         self.router = router
     }
 
     public var isRunning: Bool {
-        listener != nil && activePort != nil
+        acceptSource != nil && activePort != nil
     }
 
     public var boundPort: UInt16? {
         activePort
     }
 
-    /// Starts listening strictly on `127.0.0.1:<port>`. Pass `port: 0` to let the OS choose an ephemeral port.
+    public var boundScope: RemoteServerBindScope? {
+        activeBindScope
+    }
+
+    /// Starts listening on the configured `bindScope` and `<port>`. Pass `port: 0` to let the OS choose an ephemeral port.
     @discardableResult
-    public func start(port: UInt16) async throws -> UInt16 {
+    public func start(port: UInt16, bindScope: RemoteServerBindScope = .lanAndMesh) async throws -> UInt16 {
         stop()
 
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        let nwPort: NWEndpoint.Port
-        if port == 0 {
-            nwPort = .any
-        } else if let explicit = NWEndpoint.Port(rawValue: port) {
-            nwPort = explicit
-        } else {
-            throw LocalAPIServerError.invalidPort(port)
-        }
-        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
-
-        let newListener: NWListener
-        do {
-            newListener = try NWListener(using: params)
-        } catch {
-            throw LocalAPIServerError.listenerFailed(error.localizedDescription)
-        }
+        let (listenFD, resolvedPort) = try Self.createListeningSocket(port: port, bindScope: bindScope)
 
         let router = self.router
         let serverQueue = self.queue
+        let source = DispatchSource.makeReadSource(fileDescriptor: listenFD, queue: serverQueue)
 
-        newListener.newConnectionHandler = { connection in
-            let handler = LoopbackConnectionHandler(
-                connection: connection,
-                router: router,
-                queue: serverQueue
-            )
-            handler.start()
-        }
-
-        let resolvedPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            let stateBox = StartupContinuationBox(continuation)
-            newListener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    let actualPort = newListener.port?.rawValue ?? port
-                    stateBox.resume(returning: actualPort)
-                case .failed(let error):
-                    newListener.cancel()
-                    stateBox.resume(throwing: LocalAPIServerError.listenerFailed(error.localizedDescription))
-                case .cancelled:
-                    stateBox.resume(throwing: LocalAPIServerError.listenerFailed("Listener cancelled before becoming ready."))
-                default:
+        source.setEventHandler {
+            while true {
+                var clientAddr = sockaddr_storage()
+                var clientLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                let clientFD = withUnsafeMutablePointer(to: &clientAddr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.accept(listenFD, $0, &clientLen)
+                    }
+                }
+                if clientFD < 0 {
+                    if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
+                        break
+                    }
                     break
                 }
+                Self.configureAcceptedSocket(clientFD)
+                let handler = LocalAPIConnectionHandler(
+                    fd: clientFD,
+                    router: router,
+                    queue: serverQueue
+                )
+                handler.start()
             }
-            newListener.start(queue: serverQueue)
         }
 
-        self.listener = newListener
+        source.setCancelHandler {
+            Darwin.close(listenFD)
+        }
+
+        source.resume()
+
+        self.acceptSource = source
         self.activePort = resolvedPort
+        self.activeBindScope = bindScope
         return resolvedPort
     }
 
     public func stop() {
-        listener?.stateUpdateHandler = nil
-        listener?.newConnectionHandler = nil
-        listener?.cancel()
-        listener = nil
+        acceptSource?.cancel()
+        acceptSource = nil
         activePort = nil
+        activeBindScope = nil
+    }
+
+    private static func createListeningSocket(
+        port: UInt16,
+        bindScope: RemoteServerBindScope
+    ) throws -> (fd: Int32, resolvedPort: UInt16) {
+        if bindScope == .lanAndMesh {
+            if let dualStack = try? openDualStackIPv6Socket(port: port) {
+                return dualStack
+            }
+            return try openIPv4Socket(port: port, address: INADDR_ANY)
+        } else {
+            return try openIPv4Socket(port: port, address: INADDR_LOOPBACK)
+        }
+    }
+
+    private static func openDualStackIPv6Socket(port: UInt16) throws -> (fd: Int32, resolvedPort: UInt16) {
+        let fd = Darwin.socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw LocalAPIServerError.listenerFailed(posixErrorMessage("socket(AF_INET6)"))
+        }
+
+        configureListeningSocket(fd)
+        var v6Only: Int32 = 0
+        _ = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in6()
+        addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_port = port.bigEndian
+        addr.sin6_addr = in6addr_any
+
+        let bindResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        guard bindResult == 0 else {
+            let msg = posixErrorMessage("bind([::]:\(port))")
+            Darwin.close(fd)
+            throw LocalAPIServerError.listenerFailed(msg)
+        }
+
+        guard Darwin.listen(fd, 64) == 0 else {
+            let msg = posixErrorMessage("listen")
+            Darwin.close(fd)
+            throw LocalAPIServerError.listenerFailed(msg)
+        }
+
+        var boundAddr = sockaddr_in6()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let nameResult = withUnsafeMutablePointer(to: &boundAddr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(fd, $0, &boundLen)
+            }
+        }
+        guard nameResult == 0 else {
+            let msg = posixErrorMessage("getsockname")
+            Darwin.close(fd)
+            throw LocalAPIServerError.listenerFailed(msg)
+        }
+
+        return (fd, UInt16(bigEndian: boundAddr.sin6_port))
+    }
+
+    private static func openIPv4Socket(port: UInt16, address: in_addr_t) throws -> (fd: Int32, resolvedPort: UInt16) {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw LocalAPIServerError.listenerFailed(posixErrorMessage("socket(AF_INET)"))
+        }
+
+        configureListeningSocket(fd)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: address.bigEndian)
+
+        let bindResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0 else {
+            let hostStr = (address == INADDR_LOOPBACK) ? "127.0.0.1" : "0.0.0.0"
+            let msg = posixErrorMessage("bind(\(hostStr):\(port))")
+            Darwin.close(fd)
+            throw LocalAPIServerError.listenerFailed(msg)
+        }
+
+        guard Darwin.listen(fd, 64) == 0 else {
+            let msg = posixErrorMessage("listen")
+            Darwin.close(fd)
+            throw LocalAPIServerError.listenerFailed(msg)
+        }
+
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &boundAddr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(fd, $0, &boundLen)
+            }
+        }
+        guard nameResult == 0 else {
+            let msg = posixErrorMessage("getsockname")
+            Darwin.close(fd)
+            throw LocalAPIServerError.listenerFailed(msg)
+        }
+
+        return (fd, UInt16(bigEndian: boundAddr.sin_port))
+    }
+
+    private static func configureListeningSocket(_ fd: Int32) {
+        var yes: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+    }
+
+    private static func configureAcceptedSocket(_ fd: Int32) {
+        var yes: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+    }
+
+    private static func posixErrorMessage(_ operation: String) -> String {
+        let code = errno
+        let text = String(cString: strerror(code))
+        return "\(operation) 失败：\(text) (errno \(code))"
     }
 }
 
-private final class StartupContinuationBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<UInt16, Error>?
-
-    init(_ continuation: CheckedContinuation<UInt16, Error>) {
-        self.continuation = continuation
-    }
-
-    func resume(returning value: UInt16) {
-        lock.lock()
-        let cont = continuation
-        continuation = nil
-        lock.unlock()
-        cont?.resume(returning: value)
-    }
-
-    func resume(throwing error: Error) {
-        lock.lock()
-        let cont = continuation
-        continuation = nil
-        lock.unlock()
-        cont?.resume(throwing: error)
-    }
-}
-
-private final class LoopbackConnectionHandler: @unchecked Sendable {
-    private let connection: NWConnection
+private final class LocalAPIConnectionHandler: @unchecked Sendable {
+    private var fd: Int32
     private let router: LocalAPIRouter
     private let queue: DispatchQueue
+    private var readSource: DispatchSourceRead?
+    private var writeSource: DispatchSourceWrite?
+    private var activeSourceCount = 0
     private var buffer = Data()
-    private var isCompleted = false
+    private var outboundPayload = Data()
+    private var outboundOffset = 0
+    private var isRequestHandled = false
+    private var isClosing = false
     private var timeoutWorkItem: DispatchWorkItem?
-    /// Retains self on `queue` until `finishAndClose()` clears the cycle.
-    private var selfRetain: LoopbackConnectionHandler?
+    /// Retains self on `queue` until `finishAndClose()` has released all sources and closed `fd`.
+    private var selfRetain: LocalAPIConnectionHandler?
 
-    init(connection: NWConnection, router: LocalAPIRouter, queue: DispatchQueue) {
-        self.connection = connection
+    init(fd: Int32, router: LocalAPIRouter, queue: DispatchQueue) {
+        self.fd = fd
         self.router = router
         self.queue = queue
     }
@@ -480,75 +628,152 @@ private final class LoopbackConnectionHandler: @unchecked Sendable {
         self.timeoutWorkItem = timeout
         queue.asyncAfter(deadline: .now() + 5.0, execute: timeout)
 
-        connection.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready:
-                self?.receiveNext()
-            case .failed, .cancelled:
-                self?.finishAndClose()
-            default:
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        activeSourceCount += 1
+        source.setEventHandler { [weak self] in
+            self?.handleReadable()
+        }
+        source.setCancelHandler { [weak self] in
+            self?.handleSourceCancelled()
+        }
+        readSource = source
+        source.resume()
+    }
+
+    private func handleReadable() {
+        guard !isClosing, !isRequestHandled, fd >= 0 else { return }
+
+        var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+        var reachedEOF = false
+        while true {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n > 0 {
+                buffer.append(chunk, count: n)
+                if buffer.count > LocalHTTPParser.maxRequestBytes {
+                    break
+                }
+            } else if n == 0 {
+                reachedEOF = true
                 break
+            } else {
+                if errno == EAGAIN || errno == EWOULDBLOCK {
+                    break
+                }
+                finishAndClose()
+                return
             }
         }
-        connection.start(queue: queue)
-    }
 
-    private func receiveNext() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, isComplete, error in
-            guard let self, !self.isCompleted else { return }
+        switch LocalHTTPParser.parse(buffer) {
+        case .parsed(let request):
+            isRequestHandled = true
+            timeoutWorkItem?.cancel()
+            timeoutWorkItem = nil
+            cancelReadSource()
 
-            if let data, !data.isEmpty {
-                self.buffer.append(data)
+            let router = self.router
+            Task { [weak self] in
+                let response = await router.handle(request)
+                guard let self else { return }
+                self.queue.async {
+                    self.beginSend(response)
+                }
             }
 
-            switch LocalHTTPParser.parse(self.buffer) {
-            case .parsed(let request):
-                self.timeoutWorkItem?.cancel()
-                self.timeoutWorkItem = nil
-                self.isCompleted = true
-                let router = self.router
-                Task { [weak self] in
-                    let response = await router.handle(request)
-                    guard let self else { return }
-                    self.queue.async {
-                        self.send(response)
-                    }
-                }
+        case .invalid(let statusCode, let message):
+            isRequestHandled = true
+            timeoutWorkItem?.cancel()
+            timeoutWorkItem = nil
+            cancelReadSource()
+            beginSend(.error(statusCode: statusCode, code: "bad_request", message: message))
 
-            case .invalid(let statusCode, let message):
-                self.timeoutWorkItem?.cancel()
-                self.timeoutWorkItem = nil
-                self.isCompleted = true
-                self.send(.error(statusCode: statusCode, code: "bad_request", message: message))
-
-            case .incomplete:
-                if error != nil || isComplete {
-                    self.finishAndClose()
-                } else {
-                    self.receiveNext()
-                }
+        case .incomplete:
+            if reachedEOF {
+                finishAndClose()
             }
         }
     }
 
-    private func send(_ response: LocalHTTPResponse) {
-        let payload = response.serializeHTTP11()
-        connection.send(
-            content: payload,
-            contentContext: .finalMessage,
-            isComplete: true,
-            completion: .contentProcessed { [weak self] _ in
-                self?.finishAndClose()
+    private func beginSend(_ response: LocalHTTPResponse) {
+        guard !isClosing, fd >= 0 else { return }
+        outboundPayload = response.serializeHTTP11()
+        outboundOffset = 0
+        flushOutbound()
+    }
+
+    private func flushOutbound() {
+        guard !isClosing, fd >= 0 else { return }
+
+        let total = outboundPayload.count
+        while outboundOffset < total {
+            let written: Int = outboundPayload.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return -1 }
+                return Darwin.write(fd, base.advanced(by: outboundOffset), total - outboundOffset)
             }
-        )
+            if written > 0 {
+                outboundOffset += written
+            } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                armWriteSourceIfNeeded()
+                return
+            } else {
+                finishAndClose()
+                return
+            }
+        }
+
+        finishAndClose()
+    }
+
+    private func armWriteSourceIfNeeded() {
+        guard writeSource == nil, !isClosing, fd >= 0 else { return }
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
+        activeSourceCount += 1
+        source.setEventHandler { [weak self] in
+            self?.flushOutbound()
+        }
+        source.setCancelHandler { [weak self] in
+            self?.handleSourceCancelled()
+        }
+        writeSource = source
+        source.resume()
+    }
+
+    private func cancelReadSource() {
+        if let source = readSource {
+            readSource = nil
+            source.cancel()
+        }
+    }
+
+    private func cancelWriteSource() {
+        if let source = writeSource {
+            writeSource = nil
+            source.cancel()
+        }
     }
 
     private func finishAndClose() {
+        guard !isClosing else { return }
+        isClosing = true
+        isRequestHandled = true
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
-        isCompleted = true
-        connection.stateUpdateHandler = nil
-        connection.cancel()
+        cancelReadSource()
+        cancelWriteSource()
+        closeIfReady()
+    }
+
+    private func handleSourceCancelled() {
+        activeSourceCount = max(0, activeSourceCount - 1)
+        closeIfReady()
+    }
+
+    private func closeIfReady() {
+        guard isClosing, activeSourceCount == 0 else { return }
+        if fd >= 0 {
+            Darwin.close(fd)
+            fd = -1
+        }
         selfRetain = nil
     }
 }

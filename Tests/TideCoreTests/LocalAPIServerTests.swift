@@ -86,6 +86,37 @@ private actor StubRemoteDataProvider: RemoteAPIDataProvider {
         )
     }
 
+    func heatmapResponse(days: Int) async -> RemoteHeatmapResponse {
+        RemoteHeatmapResponse(
+            generatedAt: now,
+            days: [],
+            activeDays: days,
+            currentStreakDays: 3,
+            longestStreakDays: 5,
+            totalCostUSD: 42.0,
+            totalCacheSavingsUSD: 120.0,
+            totalTokens: 1_000_000,
+            maxDayCostUSD: 20.0,
+            fxRateCNY: 6.7
+        )
+    }
+
+    func billResponse(dateKey: String?, periodKind: BillPeriodKind) async -> RemoteBillResponse {
+        RemoteBillResponse(
+            generatedAt: now,
+            periodKind: periodKind,
+            dateKey: dateKey ?? "2026-12-14",
+            title: "2026年12月14日",
+            subtitle: "周一 · AI 算力日账单",
+            receiptNumber: "TD-20261214",
+            totals: UsageTotals(calls: 10, costUSD: 12.5, cacheSavingsUSD: 80.0, pricedCalls: 10),
+            personaTitle: "缓存魔术师",
+            personaEmoji: "⚡️",
+            personaTagline: "超高缓存命中",
+            fxRateCNY: 6.7
+        )
+    }
+
     func triggerManualRefresh() async -> RemoteOverviewResponse {
         refreshCallCount += 1
         return await overviewResponse()
@@ -160,6 +191,68 @@ struct LocalAPIServerTests {
         let decoded = RemotePairingPayload.decode(from: encoded)
         #expect(decoded == payload)
         #expect(RemotePairingPayload.decode(from: "https://example.com") == nil)
+
+        // Private LAN, CGNAT/Tailscale, and .local hosts default to http://
+        #expect(RemotePairingPayload.normalizeBaseURL("192.168.110.178:18421/") == "http://192.168.110.178:18421")
+        #expect(RemotePairingPayload.normalizeBaseURL("100.85.173.120:18421") == "http://100.85.173.120:18421")
+        #expect(RemotePairingPayload.normalizeBaseURL("10.147.20.5:18421") == "http://10.147.20.5:18421")
+        #expect(RemotePairingPayload.normalizeBaseURL("172.16.1.2:18421") == "http://172.16.1.2:18421")
+        #expect(RemotePairingPayload.normalizeBaseURL("macmini.local:18421") == "http://macmini.local:18421")
+        #expect(RemotePairingPayload.normalizeBaseURL("http://macmini.example.ts.net:18421/") == "http://macmini.example.ts.net:18421")
+    }
+
+    @Test("NetworkAddressDiscovery filters VM bridges and Clash TUN while prioritizing Tailscale/mesh and LAN")
+    func networkAddressDiscoveryFilteringAndPriority() {
+        let synthetic: [RawNetworkInterface] = [
+            RawNetworkInterface(name: "lo0", ipv4: "127.0.0.1", isLoopback: true),
+            RawNetworkInterface(name: "en1", ipv4: "192.168.110.178"),
+            RawNetworkInterface(name: "utun4", ipv4: "100.85.173.120", isPointToPoint: true),
+            RawNetworkInterface(name: "utun5", ipv4: "198.18.0.1", isPointToPoint: true), // Clash fake-IP TUN
+            RawNetworkInterface(name: "zt0", ipv4: "10.147.20.5"),                        // ZeroTier
+            RawNetworkInterface(name: "bridge100", ipv4: "192.168.139.3"),                // VM bridge
+            RawNetworkInterface(name: "bridge101", ipv4: "192.168.215.0"),                // VM bridge .0
+            RawNetworkInterface(name: "en0", ipv4: "169.254.10.20")                       // Link-local
+        ]
+
+        let lanAndMesh = NetworkAddressDiscovery.discoverAddresses(
+            port: 18421,
+            bindScope: .lanAndMesh,
+            interfaces: synthetic,
+            tailscaleHost: "macmini.tailb182d0.ts.net",
+            tailscaleHTTPSPort: 18422
+        )
+
+        #expect(lanAndMesh.map(\.url) == [
+            "http://100.85.173.120:18421",
+            "http://10.147.20.5:18421",
+            "http://192.168.110.178:18421",
+            "https://macmini.tailb182d0.ts.net:18422",
+            "http://127.0.0.1:18421"
+        ])
+        #expect(NetworkAddressDiscovery.recommendedPairingURL(from: lanAndMesh, bindScope: .lanAndMesh) == "http://100.85.173.120:18421")
+
+        // When no mesh VPN exists, falls back to LAN
+        let lanOnly = NetworkAddressDiscovery.discoverAddresses(
+            port: 18421,
+            bindScope: .lanAndMesh,
+            interfaces: [RawNetworkInterface(name: "en1", ipv4: "192.168.110.178")]
+        )
+        #expect(lanOnly.map(\.url) == ["http://192.168.110.178:18421", "http://127.0.0.1:18421"])
+        #expect(NetworkAddressDiscovery.recommendedPairingURL(from: lanOnly, bindScope: .lanAndMesh) == "http://192.168.110.178:18421")
+
+        // Loopback-only mode hides direct LAN/mesh HTTP URLs
+        let loopback = NetworkAddressDiscovery.discoverAddresses(
+            port: 18421,
+            bindScope: .loopbackOnly,
+            interfaces: synthetic,
+            tailscaleHost: "macmini.tailb182d0.ts.net",
+            tailscaleHTTPSPort: 18422
+        )
+        #expect(loopback.map(\.url) == [
+            "https://macmini.tailb182d0.ts.net:18422",
+            "http://127.0.0.1:18421"
+        ])
+        #expect(NetworkAddressDiscovery.recommendedPairingURL(from: loopback, bindScope: .loopbackOnly) == "https://macmini.tailb182d0.ts.net:18422")
     }
 
     @Test("LocalHTTPParser handles query strings, incomplete chunks, and oversized requests")
@@ -238,6 +331,39 @@ struct LocalAPIServerTests {
         #expect(decodedAnalytics.range == .day1)
         #expect(decodedAnalytics.totals.calls == 50) // clamped to 50
 
+        // Heatmap route & days clamping
+        let heatmap = await router.handle(LocalHTTPRequest(
+            method: "GET",
+            path: "/api/v1/heatmap",
+            queryItems: ["days": "90"],
+            headers: authHeaders
+        ))
+        #expect(heatmap.statusCode == 200)
+        let decodedHeatmap = try decoder.decode(RemoteHeatmapResponse.self, from: heatmap.body)
+        #expect(decodedHeatmap.activeDays == 90)
+        #expect(decodedHeatmap.totalCacheSavingsUSD == 120.0)
+
+        // Bill route validation & success
+        let badBill = await router.handle(LocalHTTPRequest(
+            method: "GET",
+            path: "/api/v1/bill",
+            queryItems: ["period": "monthly"],
+            headers: authHeaders
+        ))
+        #expect(badBill.statusCode == 400)
+
+        let billResp = await router.handle(LocalHTTPRequest(
+            method: "GET",
+            path: "/api/v1/bill",
+            queryItems: ["date": "2026-12-12", "period": "weekly"],
+            headers: authHeaders
+        ))
+        #expect(billResp.statusCode == 200)
+        let decodedBill = try decoder.decode(RemoteBillResponse.self, from: billResp.body)
+        #expect(decodedBill.dateKey == "2026-12-12")
+        #expect(decodedBill.periodKind == .weekly)
+        #expect(decodedBill.totals.cacheSavingsUSD == 80.0)
+
         // First POST /refresh -> 200
         let refresh1 = await router.handle(LocalHTTPRequest(method: "POST", path: "/api/v1/refresh", headers: authHeaders))
         #expect(refresh1.statusCode == 200)
@@ -267,7 +393,7 @@ struct LocalAPIServerTests {
         #expect(newTokenResp.statusCode == 200)
     }
 
-    @Test("LocalAPIServer binds 127.0.0.1 ephemeral port and serves authenticated JSON over real HTTP")
+    @Test("LocalAPIServer binds 127.0.0.1 and 0.0.0.0 ephemeral ports and serves authenticated JSON over real HTTP")
     func liveLoopbackServerIntegration() async throws {
         let now = ISO8601DateFormatter().date(from: "2026-12-14T12:00:00Z")!
         let provider = StubRemoteDataProvider(now: now)
@@ -275,33 +401,36 @@ struct LocalAPIServerTests {
         let router = LocalAPIRouter(provider: provider, bearerToken: token)
         let server = LocalAPIServer(router: router)
 
-        let port = try await server.start(port: 0)
-        defer { Task { await server.stop() } }
-        #expect(port > 0)
-
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:] // bypass any local proxy for 127.0.0.1
         let session = URLSession(configuration: config)
 
-        // 1. Unauthenticated request gets 401
-        let unauthURL = URL(string: "http://127.0.0.1:\(port)/api/v1/health")!
-        let (_, unauthResp) = try await session.data(from: unauthURL)
-        #expect((unauthResp as? HTTPURLResponse)?.statusCode == 401)
+        for scope in [RemoteServerBindScope.loopbackOnly, RemoteServerBindScope.lanAndMesh] {
+            let port = try await server.start(port: 0, bindScope: scope)
+            #expect(port > 0)
+            #expect(await server.boundScope == scope)
 
-        // 2. Authenticated /overview succeeds and decodes RemoteOverviewResponse
-        var overviewReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/overview")!)
-        overviewReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (overviewData, overviewResp) = try await session.data(for: overviewReq)
-        #expect((overviewResp as? HTTPURLResponse)?.statusCode == 200)
+            // 1. Unauthenticated request gets 401
+            let unauthURL = URL(string: "http://127.0.0.1:\(port)/api/v1/health")!
+            let (_, unauthResp) = try await session.data(from: unauthURL)
+            #expect((unauthResp as? HTTPURLResponse)?.statusCode == 401)
 
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let overview = try decoder.decode(RemoteOverviewResponse.self, from: overviewData)
-        #expect(overview.hostName == "test-mac.local")
-        #expect(overview.hero.todayCostUSD == 12.5)
-        #expect(overview.hero.tightestRemainingPercent == 42.0)
+            // 2. Authenticated /overview succeeds and decodes RemoteOverviewResponse
+            var overviewReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/overview")!)
+            overviewReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (overviewData, overviewResp) = try await session.data(for: overviewReq)
+            #expect((overviewResp as? HTTPURLResponse)?.statusCode == 200)
 
-        await server.stop()
-        #expect(await server.isRunning == false)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let overview = try decoder.decode(RemoteOverviewResponse.self, from: overviewData)
+            #expect(overview.hostName == "test-mac.local")
+            #expect(overview.hero.todayCostUSD == 12.5)
+            #expect(overview.hero.tightestRemainingPercent == 42.0)
+
+            await server.stop()
+            #expect(await server.isRunning == false)
+            #expect(await server.boundScope == nil)
+        }
     }
 }

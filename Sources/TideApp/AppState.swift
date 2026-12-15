@@ -43,7 +43,7 @@ struct SettingsPresentationRequest: Equatable {
 
 enum RemoteServerStatus: Equatable {
     case stopped
-    case running(port: UInt16)
+    case running(port: UInt16, bindScope: RemoteServerBindScope)
     case failed(String)
 }
 
@@ -59,6 +59,8 @@ final class TideAppState {
     var detectedSystemProxy: String?
     var detectedLocalProxy: String?
     var detectedTailscaleHost: String?
+    var reachableAddresses: [ReachableAddress] = []
+    var selectedPairingBaseURL: String?
     var remoteServerStatus: RemoteServerStatus = .stopped
     var remoteTokenPreview: String = ""
     var pairingQRRevision: Int = 0
@@ -259,7 +261,7 @@ final class TideAppState {
             )
         )
         refreshDetectedLocalProxy()
-        refreshDetectedTailscaleHost()
+        refreshReachableAddresses()
         snapshots = await coordinator.currentSnapshots(for: loaded.accounts)
         setupRemoteAnalyticsIfNeeded()
         await syncRemoteServerState()
@@ -511,9 +513,35 @@ final class TideAppState {
 
     func updateRemoteServerPort(_ port: Int) {
         preferences.remoteServerPort = TidePreferences.sanitizedPort(port)
+        selectedPairingBaseURL = nil
+        recomputeReachableAddresses()
         pairingQRRevision += 1
         persistPreferences()
         Task { await syncRemoteServerState() }
+    }
+
+    func updateRemoteServerBindScope(_ scope: RemoteServerBindScope) {
+        guard preferences.remoteServerBindScope != scope else { return }
+        preferences.remoteServerBindScope = scope
+        selectedPairingBaseURL = nil
+        recomputeReachableAddresses()
+        pairingQRRevision += 1
+        persistPreferences()
+        Task { await syncRemoteServerState() }
+    }
+
+    func selectPairingBaseURL(_ url: String?) {
+        let normalized = url.map { RemotePairingPayload.normalizeBaseURL($0) }
+        let cleaned = (normalized?.isEmpty == false) ? normalized : nil
+        if selectedPairingBaseURL != cleaned {
+            selectedPairingBaseURL = cleaned
+            pairingQRRevision += 1
+        }
+    }
+
+    func refreshReachableAddresses() {
+        recomputeReachableAddresses()
+        refreshDetectedTailscaleHost()
     }
 
     func refreshDetectedTailscaleHost() {
@@ -523,9 +551,27 @@ final class TideAppState {
                 guard let self else { return }
                 if self.detectedTailscaleHost != detected {
                     self.detectedTailscaleHost = detected
+                    self.recomputeReachableAddresses()
                     self.pairingQRRevision += 1
                 }
             }
+        }
+    }
+
+    private func recomputeReachableAddresses() {
+        let discovered = NetworkAddressDiscovery.discoverAddresses(
+            port: preferences.remoteServerPort,
+            bindScope: preferences.remoteServerBindScope,
+            tailscaleHost: detectedTailscaleHost,
+            tailscaleHTTPSPort: tailscaleExternalHTTPSPort()
+        )
+        if reachableAddresses != discovered {
+            reachableAddresses = discovered
+            if let selected = selectedPairingBaseURL,
+               !discovered.contains(where: { $0.url == selected }) {
+                selectedPairingBaseURL = nil
+            }
+            pairingQRRevision += 1
         }
     }
 
@@ -536,11 +582,14 @@ final class TideAppState {
                 return normalized
             }
         }
-        guard let host = detectedTailscaleHost, !host.isEmpty else {
-            return nil
+        if let selected = selectedPairingBaseURL,
+           reachableAddresses.contains(where: { $0.url == selected }) {
+            return selected
         }
-        let httpsPort = tailscaleExternalHTTPSPort()
-        return "https://\(host):\(httpsPort)"
+        return NetworkAddressDiscovery.recommendedPairingURL(
+            from: reachableAddresses,
+            bindScope: preferences.remoteServerBindScope
+        )
     }
 
     func copyPairingPayloadString(customBaseURL: String? = nil) -> Bool {
@@ -753,13 +802,18 @@ final class TideAppState {
             }
 
             let desiredPort = UInt16(clamping: TidePreferences.sanitizedPort(preferences.remoteServerPort))
-            if await server.isRunning, await server.boundPort == desiredPort {
-                remoteServerStatus = .running(port: desiredPort)
+            let desiredScope = preferences.remoteServerBindScope
+            if await server.isRunning,
+               await server.boundPort == desiredPort,
+               await server.boundScope == desiredScope {
+                remoteServerStatus = .running(port: desiredPort, bindScope: desiredScope)
+                recomputeReachableAddresses()
                 return
             }
 
-            let bound = try await server.start(port: desiredPort)
-            remoteServerStatus = .running(port: bound)
+            let bound = try await server.start(port: desiredPort, bindScope: desiredScope)
+            remoteServerStatus = .running(port: bound, bindScope: desiredScope)
+            recomputeReachableAddresses()
         } catch {
             remoteServerStatus = .failed(error.localizedDescription)
         }

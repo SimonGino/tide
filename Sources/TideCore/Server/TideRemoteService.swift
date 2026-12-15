@@ -164,6 +164,29 @@ public actor TideRemoteService: RemoteAPIDataProvider {
         )
     }
 
+    public func heatmapResponse(days: Int) async -> RemoteHeatmapResponse {
+        let now = clock.now()
+        let pricing = loadPricingIfNeeded(now: now)
+        _ = await ingestIfNeeded(pricing: pricing, now: now, force: false)
+        return await queryEngine.buildHeatmap(
+            days: days,
+            fxRateCNY: pricing.fxRateCNY,
+            now: now
+        )
+    }
+
+    public func billResponse(dateKey: String?, periodKind: BillPeriodKind) async -> RemoteBillResponse {
+        let now = clock.now()
+        let pricing = loadPricingIfNeeded(now: now)
+        _ = await ingestIfNeeded(pricing: pricing, now: now, force: false)
+        return await queryEngine.buildBill(
+            dateKey: dateKey,
+            periodKind: periodKind,
+            fxRateCNY: pricing.fxRateCNY,
+            now: now
+        )
+    }
+
     public func triggerManualRefresh() async -> RemoteOverviewResponse {
         let snapshots = await performManualRefresh()
         let now = clock.now()

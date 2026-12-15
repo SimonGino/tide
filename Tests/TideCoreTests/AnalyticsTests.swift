@@ -225,13 +225,31 @@ struct AnalyticsTests {
         #expect(analytics.totals.calls == 3)
         #expect(analytics.totals.errorCalls == 1)
         // line1: (100k*4 + 50k*20 + 900k*0.2)/1M = 0.4 + 1.0 + 0.18 = 1.58
+        // line1 cache savings: 900k * (4.0 - 0.2) / 1M = 3.42
         // line2: (200k*3 + 100k*15)/1M = 0.6 + 1.5 = 2.10
         // line3: (1k*3)/1M = 0.003
         #expect(abs(analytics.totals.costUSD - 3.683) < 0.001)
+        #expect(abs(analytics.totals.cacheSavingsUSD - 3.42) < 0.001)
         #expect(analytics.byModel.map(\.name) == ["gemini-4-neon", "claude-opus-5-5"])
         #expect(analytics.topSessions.count == 2)
         #expect(analytics.topSessions.first?.sessionID == "sess-bbb")
         #expect(analytics.series.count == 24)
+
+        // Verify heatmap & daily bill generation
+        let heatmap = await engine.buildHeatmap(days: 14, fxRateCNY: 6.7, now: now, calendar: utcCalendar)
+        #expect(heatmap.days.count == 14)
+        #expect(heatmap.activeDays == 1)
+        #expect(heatmap.currentStreakDays == 1)
+        #expect(abs(heatmap.totalCacheSavingsUSD - 3.42) < 0.001)
+
+        let bill = await engine.buildBill(dateKey: "2026-12-14", periodKind: .daily, fxRateCNY: 6.7, now: now, calendar: utcCalendar)
+        #expect(bill.dateKey == "2026-12-14")
+        #expect(bill.receiptNumber == "TD-20261214")
+        #expect(abs(bill.totals.costUSD - 3.683) < 0.001)
+        #expect(abs(bill.totals.cacheSavingsUSD - 3.42) < 0.001)
+        #expect(bill.peakBucketLabel == "11:00")
+        #expect(bill.topSession?.sessionID == "sess-bbb")
+        #expect(!bill.funFacts.isEmpty)
 
         // Simulate file rotation (new inode, smaller file): cursor resets and tables rebuild cleanly.
         files.setFile(path: "/mock/usage.jsonl", data: Data(line1.utf8), inode: 999)

@@ -22,6 +22,10 @@ struct TideCLIMain {
             await runAnalytics(args: Array(args.dropFirst()))
             return
         }
+        if args.first == "bill" {
+            await runBill(args: Array(args.dropFirst()))
+            return
+        }
         if args.first == "serve" {
             await runServe(args: Array(args.dropFirst()))
             return
@@ -190,6 +194,20 @@ struct TideCLIMain {
             port = parsed
         }
 
+        var bindScope: RemoteServerBindScope = prefs.remoteServerBindScope
+        if let idx = args.firstIndex(of: "--host"), idx + 1 < args.count {
+            let rawHost = args[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch rawHost {
+            case "0.0.0.0", "all", "*", "::":
+                bindScope = .lanAndMesh
+            case "127.0.0.1", "localhost", "loopback":
+                bindScope = .loopbackOnly
+            default:
+                fputs("Invalid host: \(args[idx + 1]). Expected 0.0.0.0 (all) or 127.0.0.1 (loopback).\n", stderr)
+                Foundation.exit(2)
+            }
+        }
+
         var tokenEnvName = "TIDE_REMOTE_TOKEN"
         if let idx = args.firstIndex(of: "--token-env"), idx + 1 < args.count {
             tokenEnvName = args[idx + 1]
@@ -236,12 +254,21 @@ struct TideCLIMain {
                 bearerToken: token
             )
             let server = LocalAPIServer(router: router)
-            let boundPort = try await server.start(port: port)
+            let boundPort = try await server.start(port: port, bindScope: bindScope)
 
-            print("tide-cli serve listening on http://127.0.0.1:\(boundPort)")
+            print("tide-cli serve listening on http://\(bindScope.displayHost):\(boundPort)")
+            let addresses = NetworkAddressDiscovery.discoverAddresses(
+                port: Int(boundPort),
+                bindScope: bindScope
+            )
+            for addr in addresses {
+                print("  [\(addr.label)] \(addr.url)")
+            }
             print("Auth: Bearer token loaded from \(tokenSourceLabel) (\(RemoteAccessTokenStore.maskedPreview(token)))")
-            let httpsPort = boundPort < 65535 ? boundPort + 1 : boundPort - 1
-            print("Tailscale expose: tailscale serve --bg --https=\(httpsPort) http://127.0.0.1:\(boundPort)")
+            if bindScope == .loopbackOnly {
+                let httpsPort = boundPort < 65535 ? boundPort + 1 : boundPort - 1
+                print("Tailscale expose: tailscale serve --bg --https=\(httpsPort) http://127.0.0.1:\(boundPort)")
+            }
             fflush(stdout)
 
             if !skipInitialRefresh {
@@ -271,13 +298,87 @@ struct TideCLIMain {
         }
     }
 
+    private static func runBill(args: [String]) async {
+        let jsonMode = args.contains("--json")
+        let periodKind: BillPeriodKind = args.contains("--weekly") ? .weekly : .daily
+
+        var dateKey: String?
+        if let idx = args.firstIndex(of: "--date"), idx + 1 < args.count {
+            dateKey = args[idx + 1]
+        }
+
+        var currency: CurrencyMode = .cny
+        if let idx = args.firstIndex(of: "--currency"), idx + 1 < args.count {
+            let raw = args[idx + 1].lowercased()
+            guard let parsed = CurrencyMode(rawValue: raw) else {
+                fputs("Unknown currency: \(raw). Expected one of: usd, cny.\n", stderr)
+                Foundation.exit(2)
+            }
+            currency = parsed
+        }
+
+        do {
+            let historyStore = try UsageHistoryStore()
+            let pricing = MagpiePricingCatalog.load()
+            let ingestor = MagpieUsageIngestor()
+            _ = try await ingestor.ingestIncremental(into: historyStore, pricing: pricing)
+            let engine = AnalyticsQueryEngine(store: historyStore)
+            let bill = await engine.buildBill(
+                dateKey: dateKey,
+                periodKind: periodKind,
+                fxRateCNY: pricing.fxRateCNY
+            )
+
+            if jsonMode {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                encoder.dateEncodingStrategy = .iso8601
+                let data = try encoder.encode(bill)
+                if let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+                return
+            }
+
+            let actual = QuotaFormatter.currencyString(usd: bill.totals.costUSD, currency: currency, fxRateCNY: bill.fxRateCNY)
+            let uncached = QuotaFormatter.currencyString(usd: bill.totals.uncachedCostUSD, currency: currency, fxRateCNY: bill.fxRateCNY)
+            let saved = QuotaFormatter.currencyString(usd: bill.totals.cacheSavingsUSD, currency: currency, fxRateCNY: bill.fxRateCNY)
+            print("========================================")
+            print("  TIDE · \(bill.title) (\(bill.receiptNumber))")
+            print("  \(bill.personaEmoji) \(bill.personaTitle) — \(bill.personaTagline)")
+            print("----------------------------------------")
+            print("  总 Token : \(QuotaFormatter.compactTokenString(bill.totals.totalTokens)) (\(bill.totals.calls) calls)")
+            print("  无缓存原价: \(uncached)")
+            print("  缓存立省 : -\(saved)")
+            print("  等价实烧 : \(actual)")
+            if !bill.topModels.isEmpty {
+                print("----------------------------------------")
+                for m in bill.topModels.prefix(4) {
+                    let mc = QuotaFormatter.currencyString(usd: m.totals.costUSD, currency: currency, fxRateCNY: bill.fxRateCNY)
+                    print("  \(m.name.padding(toLength: 20, withPad: " ", startingAt: 0)) \(mc.padding(toLength: 9, withPad: " ", startingAt: 0)) \(QuotaFormatter.percentString(m.shareOfCost * 100))")
+                }
+            }
+            if !bill.funFacts.isEmpty {
+                print("----------------------------------------")
+                for f in bill.funFacts {
+                    print("  · \(f.label): \(f.value)")
+                }
+            }
+            print("========================================")
+        } catch {
+            fputs("Bill generation failed: \(error)\n", stderr)
+            Foundation.exit(1)
+        }
+    }
+
     private static func printUsage() {
         print("""
         tide-cli \(TideVersion.current)
         Usage:
           tide-cli [--all] [--provider <claude|antigravity|codex>] [--json]
           tide-cli analytics [--range <1d|7d|30d>] [--currency <usd|cny>] [--json]
-          tide-cli serve [--port <1024-65535>] [--token-env <VAR>] [--no-initial-refresh]
+          tide-cli bill [--date YYYY-MM-DD] [--weekly] [--currency <usd|cny>] [--json]
+          tide-cli serve [--port <1024-65535>] [--host <0.0.0.0|127.0.0.1>] [--token-env <VAR>] [--no-initial-refresh]
           tide-cli --version
           tide-cli --help
         """)

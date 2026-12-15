@@ -110,6 +110,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
     public var selectedAccountByProvider: [ProviderID: UUID]
     public var remoteServerEnabled: Bool
     public var remoteServerPort: Int
+    public var remoteServerBindScope: RemoteServerBindScope
     public var webhookAlert: WebhookAlertConfig
 
     public init(
@@ -128,6 +129,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         selectedAccountByProvider: [ProviderID: UUID] = [:],
         remoteServerEnabled: Bool = false,
         remoteServerPort: Int = 18421,
+        remoteServerBindScope: RemoteServerBindScope = .lanAndMesh,
         webhookAlert: WebhookAlertConfig = WebhookAlertConfig()
     ) {
         self.accounts = accounts
@@ -145,6 +147,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         self.selectedAccountByProvider = selectedAccountByProvider
         self.remoteServerEnabled = remoteServerEnabled
         self.remoteServerPort = Self.sanitizedPort(remoteServerPort)
+        self.remoteServerBindScope = remoteServerBindScope
         self.webhookAlert = webhookAlert
     }
 
@@ -168,6 +171,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         case selectedAccountByProvider
         case remoteServerEnabled
         case remoteServerPort
+        case remoteServerBindScope
         case webhookAlert
     }
 
@@ -195,6 +199,7 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         self.remoteServerEnabled = try container.decodeIfPresent(Bool.self, forKey: .remoteServerEnabled) ?? false
         let decodedPort = try container.decodeIfPresent(Int.self, forKey: .remoteServerPort) ?? 18421
         self.remoteServerPort = Self.sanitizedPort(decodedPort)
+        self.remoteServerBindScope = try container.decodeIfPresent(RemoteServerBindScope.self, forKey: .remoteServerBindScope) ?? .lanAndMesh
         self.webhookAlert = try container.decodeIfPresent(WebhookAlertConfig.self, forKey: .webhookAlert) ?? WebhookAlertConfig()
     }
 }

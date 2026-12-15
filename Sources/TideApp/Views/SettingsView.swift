@@ -24,6 +24,7 @@ struct SettingsView: View {
     @State private var copiedRemoteToken = false
     @State private var copiedPairingCode = false
     @State private var copiedTailscaleCmd = false
+    @State private var copiedEndpointURL: String?
     @State private var showPairingQR = true
     @State private var customRemoteURLDraft: String = ""
     @State private var webhookURLDraft: String = ""
@@ -74,7 +75,7 @@ struct SettingsView: View {
                 webhookBudgetDraft = ""
             }
             appState.refreshDetectedLocalProxy()
-            appState.refreshDetectedTailscaleHost()
+            appState.refreshReachableAddresses()
         }
         .onChange(of: appState.preferences.proxyURL) { _, newValue in
             if proxyDraft != newValue {
@@ -1101,14 +1102,14 @@ struct SettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("手机远程访问（Tailscale）")
+                    Text("手机与局域网访问")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 4)
 
                     settingsCard {
                         settingsRow(
-                            title: "本机只读 API 服务",
+                            title: "只读 API 服务",
                             subtitle: remoteServerSubtitle
                         ) {
                             SettingsSegmentedPill(
@@ -1126,8 +1127,28 @@ struct SettingsView: View {
                         rowDivider
 
                         settingsRow(
-                            title: "监听端口（仅 127.0.0.1）",
-                            subtitle: "搭配 Tailscale Serve 暴露为内网 HTTPS，不暴露公网端口。"
+                            title: "监听范围",
+                            subtitle: appState.preferences.remoteServerBindScope == .lanAndMesh
+                                ? "监听全部网卡（0.0.0.0），同 Wi-Fi 局域网及 Tailscale / ZeroTier / WireGuard 等组网可直接访问。"
+                                : "仅监听本机 127.0.0.1，需搭配 Tailscale Serve 或反向代理转发访问。"
+                        ) {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.remoteServerBindScope },
+                                    set: { appState.updateRemoteServerBindScope($0) }
+                                ),
+                                options: [
+                                    (.lanAndMesh, "局域网与组网"),
+                                    (.loopbackOnly, "仅本机")
+                                ]
+                            )
+                        }
+
+                        rowDivider
+
+                        settingsRow(
+                            title: "监听端口",
+                            subtitle: "所有请求均需携带 256-bit Bearer Token 鉴权，仅提供只读脱敏数据。"
                         ) {
                             HStack(spacing: 6) {
                                 TextField("18421", text: $portDraft)
@@ -1145,6 +1166,89 @@ struct SettingsView: View {
                                 .controlSize(.small)
                             }
                         }
+
+                        rowDivider
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .center, spacing: 8) {
+                                Text("可访问地址")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Spacer()
+                                Button {
+                                    appState.refreshReachableAddresses()
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .help("重新扫描本机局域网与组网网卡地址")
+                            }
+
+                            let activePairingURL = appState.effectiveRemoteBaseURL(override: customRemoteURLDraft)
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(appState.reachableAddresses) { endpoint in
+                                    let isSelectedForPairing = activePairingURL == endpoint.url
+                                        && customRemoteURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    HStack(spacing: 8) {
+                                        Text(endpoint.label)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 94, alignment: .leading)
+                                            .lineLimit(1)
+
+                                        Text(endpoint.url)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .textSelection(.enabled)
+
+                                        Spacer(minLength: 6)
+
+                                        if endpoint.isRemoteReachable {
+                                            if isSelectedForPairing {
+                                                Text("当前配对")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                            } else {
+                                                Button("用于配对") {
+                                                    customRemoteURLDraft = ""
+                                                    appState.selectPairingBaseURL(endpoint.url)
+                                                }
+                                                .font(.system(size: 10.5, weight: .medium))
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+                                            }
+                                        }
+
+                                        Button {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(endpoint.url, forType: .string)
+                                            copiedEndpointURL = endpoint.url
+                                            Task { @MainActor in
+                                                try? await Task.sleep(for: .seconds(1.5))
+                                                if copiedEndpointURL == endpoint.url {
+                                                    copiedEndpointURL = nil
+                                                }
+                                            }
+                                        } label: {
+                                            Image(systemName: copiedEndpointURL == endpoint.url ? "checkmark" : "doc.on.doc")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(copiedEndpointURL == endpoint.url ? Color.green : Color.secondary)
+                                                .frame(width: 18, height: 18)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("复制地址")
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
 
                         rowDivider
 
@@ -1228,16 +1332,20 @@ struct SettingsView: View {
                                             Image(systemName: "qrcode")
                                                 .font(.system(size: 28))
                                                 .foregroundStyle(.secondary)
-                                            Text("未检测到 Tailscale")
+                                            Text(appState.preferences.remoteServerBindScope == .loopbackOnly
+                                                ? "仅本机模式需填写反代地址"
+                                                : "未检测到局域网或组网地址")
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(.secondary)
+                                                .multilineTextAlignment(.center)
+                                                .padding(.horizontal, 8)
                                         }
                                         .frame(width: 160, height: 160)
                                         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                     }
 
                                     VStack(alignment: .leading, spacing: 8) {
-                                        Text("打开 iPhone 端 Tide → 设置 →「扫码配对」，扫左侧二维码即可一键填入地址与 Token。")
+                                        Text("打开 iPhone 端 Tide → 设置 →「扫码配对」，扫左侧二维码即可一键填入地址与 Token。点上方地址后的「用于配对」可随时切换。")
                                             .font(.system(size: 11.5))
                                             .foregroundStyle(.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
@@ -1252,7 +1360,7 @@ struct SettingsView: View {
                                         TextField(
                                             "",
                                             text: $customRemoteURLDraft,
-                                            prompt: Text("可选：自定义 Tailscale HTTPS 地址")
+                                            prompt: Text("可选：自定义服务地址（如 http://100.x.x.x:18421 或 https://...）")
                                         )
                                         .labelsHidden()
                                         .textFieldStyle(.roundedBorder)
@@ -1264,30 +1372,37 @@ struct SettingsView: View {
                         .padding(.horizontal, 18)
                         .padding(.vertical, 12)
 
-                        rowDivider
+                        if appState.preferences.remoteServerBindScope == .loopbackOnly || appState.detectedTailscaleHost != nil {
+                            rowDivider
 
-                        HStack(alignment: .center, spacing: 10) {
-                            Text(appState.tailscaleServeCommand())
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            Button(copiedTailscaleCmd ? "已复制命令" : "复制 Tailscale 命令") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(appState.tailscaleServeCommand(), forType: .string)
-                                copiedTailscaleCmd = true
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .seconds(1.8))
-                                    copiedTailscaleCmd = false
+                            HStack(alignment: .center, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("可选 · Tailscale Serve（内网 HTTPS 转发）")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                    Text(appState.tailscaleServeCommand())
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                 }
+                                Spacer(minLength: 8)
+                                Button(copiedTailscaleCmd ? "已复制命令" : "复制命令") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(appState.tailscaleServeCommand(), forType: .string)
+                                    copiedTailscaleCmd = true
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .seconds(1.8))
+                                        copiedTailscaleCmd = false
+                                    }
+                                }
+                                .font(.system(size: 11.5, weight: .medium))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
                     }
                 }
 
@@ -1400,9 +1515,9 @@ struct SettingsView: View {
     private var remoteServerSubtitle: String {
         switch appState.remoteServerStatus {
         case .stopped:
-            return "未启动。开启后手机端可通过 Tailscale 安全查询余量与 Magpie 消耗分析。"
-        case .running(let port):
-            return "运行中：http://127.0.0.1:\(port)（只读脱敏接口，不暴露任何上游凭证）。"
+            return "未启动。开启后可通过局域网或 Tailscale / ZeroTier / WireGuard 等组网查询余量与消耗分析。"
+        case .running(let port, let bindScope):
+            return "运行中：http://\(bindScope.displayHost):\(port)（只读脱敏接口，不暴露任何上游凭证）。"
         case .failed(let message):
             return "启动失败：\(message)"
         }

@@ -196,6 +196,12 @@ public struct MagpieUsageIngestor: Sendable {
                     cacheWrite1h: cacheWrite1h,
                     reasoning: reasoningTok
                 ) ?? 0.0
+                let cacheSavingsUSD = priceSpec?.cacheSavingsUSD(
+                    input: inTok,
+                    cacheRead: cacheReadTok,
+                    cacheWrite: cacheWrite5m,
+                    cacheWrite1h: cacheWrite1h
+                ) ?? 0.0
                 let isPriced = priceSpec != nil
 
                 let tsEpoch = timestamp.timeIntervalSince1970
@@ -217,6 +223,7 @@ public struct MagpieUsageIngestor: Sendable {
                 hVal.cacheWriteTokens += totalCacheWrite
                 hVal.reasoningTokens += reasoningTok
                 hVal.costUSD += costUSD
+                hVal.cacheSavingsUSD += cacheSavingsUSD
                 if isPriced { hVal.pricedCalls += 1 }
                 if let ms = record.ms, ms >= 0 {
                     hVal.latencyMsSum += Int64(ms)
@@ -249,6 +256,7 @@ public struct MagpieUsageIngestor: Sendable {
                     sVal.cacheWriteTokens += totalCacheWrite
                     sVal.reasoningTokens += reasoningTok
                     sVal.costUSD += costUSD
+                    sVal.cacheSavingsUSD += cacheSavingsUSD
                     if isPriced { sVal.pricedCalls += 1 }
 
                     let prevTop = sessionTopModelCost[sessionKey]

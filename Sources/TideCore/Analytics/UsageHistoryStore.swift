@@ -57,6 +57,7 @@ public struct HourlyUsageDeltaValue: Equatable, Sendable {
     public var cacheWriteTokens: Int = 0
     public var reasoningTokens: Int = 0
     public var costUSD: Double = 0
+    public var cacheSavingsUSD: Double = 0
     public var pricedCalls: Int = 0
     public var latencyMsSum: Int64 = 0
     public var latencyCount: Int = 0
@@ -90,6 +91,7 @@ public struct SessionDailyDeltaValue: Equatable, Sendable {
     public var cacheWriteTokens: Int = 0
     public var reasoningTokens: Int = 0
     public var costUSD: Double = 0
+    public var cacheSavingsUSD: Double = 0
     public var pricedCalls: Int = 0
 
     public init(
@@ -191,6 +193,25 @@ public actor UsageHistoryStore {
     }
 
     private static func initializeSchema(db: OpaquePointer) throws {
+        // Check schema version first so upgrades to v3 cleanly rebuild usage tables with cache_savings_usd
+        // while preserving quota_snapshots history.
+        var currentVersion: Int32 = 0
+        var verStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &verStmt, nil) == SQLITE_OK, let verStmt {
+            if sqlite3_step(verStmt) == SQLITE_ROW {
+                currentVersion = sqlite3_column_int(verStmt, 0)
+            }
+            sqlite3_finalize(verStmt)
+        }
+
+        if currentVersion < 3 {
+            try execSQL(db: db, sql: """
+                DROP TABLE IF EXISTS hourly_usage;
+                DROP TABLE IF EXISTS session_daily_usage;
+                DROP TABLE IF EXISTS ingest_cursors;
+                """)
+        }
+
         let statements = """
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
@@ -218,6 +239,7 @@ public actor UsageHistoryStore {
             cache_write_tokens INTEGER NOT NULL DEFAULT 0,
             reasoning_tokens INTEGER NOT NULL DEFAULT 0,
             cost_usd REAL NOT NULL DEFAULT 0,
+            cache_savings_usd REAL NOT NULL DEFAULT 0,
             priced_calls INTEGER NOT NULL DEFAULT 0,
             latency_ms_sum INTEGER NOT NULL DEFAULT 0,
             latency_count INTEGER NOT NULL DEFAULT 0,
@@ -243,6 +265,7 @@ public actor UsageHistoryStore {
             cache_write_tokens INTEGER NOT NULL DEFAULT 0,
             reasoning_tokens INTEGER NOT NULL DEFAULT 0,
             cost_usd REAL NOT NULL DEFAULT 0,
+            cache_savings_usd REAL NOT NULL DEFAULT 0,
             priced_calls INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (day_epoch, session_id)
         );
@@ -260,27 +283,10 @@ public actor UsageHistoryStore {
             resets_at REAL
         );
         CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(account_id, window_id, recorded_at);
+        PRAGMA user_version = 3;
         """
 
         try execSQL(db: db, sql: statements)
-
-        // Schema/ingestion version 2: excludes non-LLM MCP/search/probe rows from usage tables.
-        var currentVersion: Int32 = 0
-        var verStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &verStmt, nil) == SQLITE_OK, let verStmt {
-            if sqlite3_step(verStmt) == SQLITE_ROW {
-                currentVersion = sqlite3_column_int(verStmt, 0)
-            }
-            sqlite3_finalize(verStmt)
-        }
-        if currentVersion < 2 {
-            try execSQL(db: db, sql: """
-                DELETE FROM hourly_usage;
-                DELETE FROM session_daily_usage;
-                DELETE FROM ingest_cursors;
-                PRAGMA user_version = 2;
-                """)
-        }
     }
 
     private static func execSQL(db: OpaquePointer, sql: String) throws {
@@ -339,8 +345,8 @@ public actor UsageHistoryStore {
                     hour_epoch, provider, account_label, agent, model,
                     calls, error_calls, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                    cost_usd, priced_calls, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cost_usd, cache_savings_usd, priced_calls, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(hour_epoch, provider, account_label, agent, model) DO UPDATE SET
                     calls = calls + excluded.calls,
                     error_calls = error_calls + excluded.error_calls,
@@ -350,6 +356,7 @@ public actor UsageHistoryStore {
                     cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
                     reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                     cost_usd = cost_usd + excluded.cost_usd,
+                    cache_savings_usd = cache_savings_usd + excluded.cache_savings_usd,
                     priced_calls = priced_calls + excluded.priced_calls,
                     latency_ms_sum = latency_ms_sum + excluded.latency_ms_sum,
                     latency_count = latency_count + excluded.latency_count,
@@ -378,11 +385,12 @@ public actor UsageHistoryStore {
                     sqlite3_bind_int64(stmt, 11, Int64(val.cacheWriteTokens))
                     sqlite3_bind_int64(stmt, 12, Int64(val.reasoningTokens))
                     sqlite3_bind_double(stmt, 13, val.costUSD)
-                    sqlite3_bind_int64(stmt, 14, Int64(val.pricedCalls))
-                    sqlite3_bind_int64(stmt, 15, val.latencyMsSum)
-                    sqlite3_bind_int64(stmt, 16, Int64(val.latencyCount))
-                    sqlite3_bind_int64(stmt, 17, val.ttftMsSum)
-                    sqlite3_bind_int64(stmt, 18, Int64(val.ttftCount))
+                    sqlite3_bind_double(stmt, 14, val.cacheSavingsUSD)
+                    sqlite3_bind_int64(stmt, 15, Int64(val.pricedCalls))
+                    sqlite3_bind_int64(stmt, 16, val.latencyMsSum)
+                    sqlite3_bind_int64(stmt, 17, Int64(val.latencyCount))
+                    sqlite3_bind_int64(stmt, 18, val.ttftMsSum)
+                    sqlite3_bind_int64(stmt, 19, Int64(val.ttftCount))
 
                     if sqlite3_step(stmt) != SQLITE_DONE {
                         throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
@@ -397,8 +405,8 @@ public actor UsageHistoryStore {
                     started_at, last_activity_at,
                     calls, error_calls, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                    cost_usd, priced_calls
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cost_usd, cache_savings_usd, priced_calls
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(day_epoch, session_id) DO UPDATE SET
                     agent = CASE WHEN excluded.calls >= calls THEN excluded.agent ELSE agent END,
                     provider = CASE WHEN excluded.cost_usd >= cost_usd THEN excluded.provider ELSE provider END,
@@ -413,6 +421,7 @@ public actor UsageHistoryStore {
                     cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
                     reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                     cost_usd = cost_usd + excluded.cost_usd,
+                    cache_savings_usd = cache_savings_usd + excluded.cache_savings_usd,
                     priced_calls = priced_calls + excluded.priced_calls;
                 """
                 var stmt: OpaquePointer?
@@ -439,7 +448,8 @@ public actor UsageHistoryStore {
                     sqlite3_bind_int64(stmt, 13, Int64(val.cacheWriteTokens))
                     sqlite3_bind_int64(stmt, 14, Int64(val.reasoningTokens))
                     sqlite3_bind_double(stmt, 15, val.costUSD)
-                    sqlite3_bind_int64(stmt, 16, Int64(val.pricedCalls))
+                    sqlite3_bind_double(stmt, 16, val.cacheSavingsUSD)
+                    sqlite3_bind_int64(stmt, 17, Int64(val.pricedCalls))
 
                     if sqlite3_step(stmt) != SQLITE_DONE {
                         throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
@@ -488,7 +498,7 @@ public actor UsageHistoryStore {
         SELECT hour_epoch, provider, account_label, agent, model,
                calls, error_calls, input_tokens, output_tokens,
                cache_read_tokens, cache_write_tokens, reasoning_tokens,
-               cost_usd, priced_calls, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count
+               cost_usd, cache_savings_usd, priced_calls, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count
         FROM hourly_usage
         WHERE hour_epoch >= ? AND hour_epoch < ?
         ORDER BY hour_epoch ASC;
@@ -513,7 +523,8 @@ public actor UsageHistoryStore {
                 cacheWriteTokens: Int(sqlite3_column_int64(stmt, 10)),
                 reasoningTokens: Int(sqlite3_column_int64(stmt, 11)),
                 costUSD: sqlite3_column_double(stmt, 12),
-                pricedCalls: Int(sqlite3_column_int64(stmt, 13))
+                cacheSavingsUSD: sqlite3_column_double(stmt, 13),
+                pricedCalls: Int(sqlite3_column_int64(stmt, 14))
             )
             rows.append(HourlyUsageRow(
                 hourEpoch: sqlite3_column_int64(stmt, 0),
@@ -522,10 +533,10 @@ public actor UsageHistoryStore {
                 agent: columnText(stmt, index: 3),
                 model: columnText(stmt, index: 4),
                 totals: totals,
-                latencyMsSum: sqlite3_column_int64(stmt, 14),
-                latencyCount: Int(sqlite3_column_int64(stmt, 15)),
-                ttftMsSum: sqlite3_column_int64(stmt, 16),
-                ttftCount: Int(sqlite3_column_int64(stmt, 17))
+                latencyMsSum: sqlite3_column_int64(stmt, 15),
+                latencyCount: Int(sqlite3_column_int64(stmt, 16)),
+                ttftMsSum: sqlite3_column_int64(stmt, 17),
+                ttftCount: Int(sqlite3_column_int64(stmt, 18))
             ))
         }
         return rows
@@ -548,6 +559,7 @@ public actor UsageHistoryStore {
                SUM(cache_write_tokens),
                SUM(reasoning_tokens),
                SUM(cost_usd),
+               SUM(cache_savings_usd),
                SUM(priced_calls)
         FROM session_daily_usage
         WHERE day_epoch >= ? AND day_epoch < ?
@@ -578,7 +590,8 @@ public actor UsageHistoryStore {
                 cacheWriteTokens: Int(sqlite3_column_int64(stmt, 11)),
                 reasoningTokens: Int(sqlite3_column_int64(stmt, 12)),
                 costUSD: sqlite3_column_double(stmt, 13),
-                pricedCalls: Int(sqlite3_column_int64(stmt, 14))
+                cacheSavingsUSD: sqlite3_column_double(stmt, 14),
+                pricedCalls: Int(sqlite3_column_int64(stmt, 15))
             )
             results.append(SessionUsageRank(
                 sessionID: columnText(stmt, index: 0),

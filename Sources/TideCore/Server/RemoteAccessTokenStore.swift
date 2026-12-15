@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// Manages the pairing Bearer token used by Tide's loopback HTTP API (`127.0.0.1`).
+/// Manages the pairing Bearer token used by Tide's read-only HTTP API.
 /// Stored in Tide's own Application Support file with strict `0600` permissions so both
 /// `TideApp` and `tide-cli serve` share the same token silently without triggering Keychain prompts.
 public struct RemoteAccessTokenStore: Sendable {

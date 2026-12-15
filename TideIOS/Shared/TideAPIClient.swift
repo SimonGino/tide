@@ -13,7 +13,7 @@ public enum TideAPIError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingConfiguration:
-            return "请先在「设置」中配置 Mac 的 Tailscale 地址与配对 Token。"
+            return "请先在「设置」中配置 Mac 服务地址与配对 Token。"
         case .invalidURL:
             return "服务器地址格式无效。"
         case .unauthorized:
@@ -24,7 +24,7 @@ public enum TideAPIError: LocalizedError, Equatable, Sendable {
             }
             return "刷新过于频繁，请稍后重试。"
         case .offline:
-            return "无法连接到 Mac（可能已休眠或 Tailscale 未开启）。"
+            return "无法连接到 Mac（请确认 Mac 未休眠，且处于同一局域网或已开启 Tailscale 等组网）。"
         case .serverError(let code, let message):
             return message.isEmpty ? "服务异常（HTTP \(code)）。" : "\(message)（HTTP \(code)）"
         case .decodingFailed:
@@ -72,6 +72,22 @@ public struct TideAPIClient: Sendable {
                 URLQueryItem(name: "sessionLimit", value: "\(sessionLimit)")
             ]
         )
+    }
+
+    public func fetchHeatmap(days: Int = 90) async throws -> RemoteHeatmapResponse {
+        try await request(
+            path: "/api/v1/heatmap",
+            method: "GET",
+            queryItems: [URLQueryItem(name: "days", value: "\(days)")]
+        )
+    }
+
+    public func fetchBill(dateKey: String? = nil, period: BillPeriodKind = .daily) async throws -> RemoteBillResponse {
+        var items = [URLQueryItem(name: "period", value: period.rawValue)]
+        if let dateKey, !dateKey.isEmpty {
+            items.append(URLQueryItem(name: "date", value: dateKey))
+        }
+        return try await request(path: "/api/v1/bill", method: "GET", queryItems: items)
     }
 
     public func triggerRefresh() async throws -> RemoteOverviewResponse {

@@ -27,9 +27,13 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>用于扫描 Mac 端 Tide 设置页的配对二维码，一键配置 Tailscale 地址与配对令牌。</string>
+	<string>用于扫描 Mac 端 Tide 设置页的配对二维码，一键配置服务地址与配对令牌。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于连接局域网或虚拟组网中的 Mac 端 Tide 服务，查询实时配额与消耗分析。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
