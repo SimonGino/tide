@@ -382,8 +382,12 @@ struct DailyBillSheet: View {
         if bill.totals.cacheSavingsUSD > 0.01 {
             lines.append("• Prompt Cache 立省：\(saved)")
         }
-        if !bill.agentBreakdowns.isEmpty {
-            let summary = bill.agentBreakdowns.prefix(4).map {
+        let displayableAgents = bill.agentBreakdowns.filter {
+            BillFormatting.isDisplayableCost(usd: $0.totals.costUSD, currency: store.currency, fxRateCNY: fx)
+        }
+        let summaryAgents = displayableAgents.isEmpty ? bill.agentBreakdowns : displayableAgents
+        if !summaryAgents.isEmpty {
+            let summary = summaryAgents.prefix(4).map {
                 "\($0.name.uppercased()) \(BillFormatting.groupedCurrency(usd: $0.totals.costUSD, currency: store.currency, fxRateCNY: fx))"
             }.joined(separator: " / ")
             lines.append("• Agent 分布：\(summary)")
@@ -395,8 +399,17 @@ struct DailyBillSheet: View {
 // MARK: - Formatting Helpers
 
 private enum BillFormatting {
+    static func displayAmount(usd: Double, currency: CurrencyMode, fxRateCNY: Double?) -> Double {
+        (currency == .cny && (fxRateCNY ?? 0) > 0) ? (usd * (fxRateCNY ?? 1.0)) : usd
+    }
+
+    /// Returns `true` when the formatted two-decimal value is at least `0.01` (`>= 0.005` before rounding).
+    static func isDisplayableCost(usd: Double, currency: CurrencyMode, fxRateCNY: Double?) -> Bool {
+        displayAmount(usd: usd, currency: currency, fxRateCNY: fxRateCNY) >= 0.005
+    }
+
     static func groupedCurrency(usd: Double, currency: CurrencyMode, fxRateCNY: Double?) -> String {
-        let value = (currency == .cny && (fxRateCNY ?? 0) > 0) ? (usd * (fxRateCNY ?? 1.0)) : usd
+        let value = displayAmount(usd: usd, currency: currency, fxRateCNY: fxRateCNY)
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -632,12 +645,12 @@ private struct ThermalReceiptBillCard: View {
     private let saveGreen = Color(red: 0.08, green: 0.52, blue: 0.34)
 
     private var resolvedAgentBreakdowns: [BillAgentBreakdown] {
+        let rawBreakdowns: [BillAgentBreakdown]
         if !bill.agentBreakdowns.isEmpty {
-            return bill.agentBreakdowns
-        }
-        // Graceful fallback when connected to an older Mac server without agentBreakdowns.
-        if !bill.topAgents.isEmpty {
-            return bill.topAgents.map { agent in
+            rawBreakdowns = bill.agentBreakdowns
+        } else if !bill.topAgents.isEmpty {
+            // Graceful fallback when connected to an older Mac server without agentBreakdowns.
+            rawBreakdowns = bill.topAgents.map { agent in
                 BillAgentBreakdown(
                     name: agent.name,
                     totals: agent.totals,
@@ -645,9 +658,8 @@ private struct ThermalReceiptBillCard: View {
                     models: []
                 )
             }
-        }
-        if !bill.topModels.isEmpty {
-            return [
+        } else if !bill.topModels.isEmpty {
+            rawBreakdowns = [
                 BillAgentBreakdown(
                     name: "ALL AGENTS",
                     totals: bill.totals,
@@ -655,8 +667,42 @@ private struct ThermalReceiptBillCard: View {
                     models: bill.topModels
                 )
             ]
+        } else {
+            return []
         }
-        return []
+
+        // Hide $0.00 / ¥0.00 rows when the receipt has real billable spend,
+        // while still falling back gracefully on 100%-free/unpriced days.
+        let hasBillableSpend = BillFormatting.isDisplayableCost(
+            usd: bill.totals.costUSD,
+            currency: currency,
+            fxRateCNY: fxRateCNY
+        )
+        guard hasBillableSpend else { return rawBreakdowns }
+
+        let filtered: [BillAgentBreakdown] = rawBreakdowns.compactMap { agent in
+            guard BillFormatting.isDisplayableCost(
+                usd: agent.totals.costUSD,
+                currency: currency,
+                fxRateCNY: fxRateCNY
+            ) else {
+                return nil
+            }
+            let visibleModels = agent.models.filter {
+                BillFormatting.isDisplayableCost(
+                    usd: $0.totals.costUSD,
+                    currency: currency,
+                    fxRateCNY: fxRateCNY
+                )
+            }
+            return BillAgentBreakdown(
+                name: agent.name,
+                totals: agent.totals,
+                shareOfCost: agent.shareOfCost,
+                models: visibleModels
+            )
+        }
+        return filtered.isEmpty ? rawBreakdowns : filtered
     }
 
     var body: some View {
@@ -738,10 +784,13 @@ private struct ThermalReceiptBillCard: View {
                         VStack(alignment: .leading, spacing: 6) {
                             // Agent parent row
                             HStack(spacing: 7) {
-                                Image(systemName: Self.agentSymbol(for: agent.name))
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundStyle(inkPrimary)
-                                    .frame(width: 14, alignment: .center)
+                                ReceiptBrandIcon(
+                                    name: agent.name,
+                                    kind: .agent,
+                                    size: 13.5,
+                                    slotWidth: 15,
+                                    tint: inkPrimary
+                                )
 
                                 Text(agent.name.uppercased())
                                     .font(.system(size: 12.5, weight: .bold, design: .monospaced))
@@ -760,10 +809,13 @@ private struct ThermalReceiptBillCard: View {
                                 VStack(alignment: .leading, spacing: 5) {
                                     ForEach(agent.models) { model in
                                         HStack(spacing: 6) {
-                                            Image(systemName: Self.modelSymbol(for: model.name))
-                                                .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(inkBody.opacity(0.85))
-                                                .frame(width: 12, alignment: .center)
+                                            ReceiptBrandIcon(
+                                                name: model.name,
+                                                kind: .model,
+                                                size: 11,
+                                                slotWidth: 13,
+                                                tint: inkBody.opacity(0.88)
+                                            )
 
                                             Text(model.name.uppercased())
                                                 .font(.system(size: 11.5, weight: .regular, design: .monospaced))
@@ -854,30 +906,6 @@ private struct ThermalReceiptBillCard: View {
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(inkBody)
         }
-    }
-
-    private static func agentSymbol(for raw: String) -> String {
-        let lower = raw.lowercased()
-        if lower.contains("claude") { return "cpu.fill" }
-        if lower.contains("codex") { return "terminal.fill" }
-        if lower.contains("curl") { return "chevron.left.forwardslash.chevron.right" }
-        if lower.contains("alma") { return "sparkles" }
-        if lower == "pi" || lower.hasPrefix("pi-") { return "command" }
-        if lower.contains("t3") { return "square.stack.3d.up.fill" }
-        if lower.contains("agy") || lower.contains("antigravity") { return "globe.americas.fill" }
-        if lower.contains("memory") { return "circle.fill" }
-        if lower.contains("python") { return "circle.fill" }
-        return "circle.fill"
-    }
-
-    private static func modelSymbol(for raw: String) -> String {
-        let lower = raw.lowercased()
-        if lower.contains("claude") { return "asterisk" }
-        if lower.contains("gpt") || lower.contains("o3") || lower.contains("o4") { return "hexagon.fill" }
-        if lower.contains("gemini") { return "sparkle" }
-        if lower.contains("deepseek") { return "drop.fill" }
-        if lower.contains("qwen") || lower.contains("glm") || lower.contains("kimi") { return "diamond.fill" }
-        return "circle.fill"
     }
 }
 
@@ -1044,11 +1072,17 @@ private struct OceanPosterBillCard: View {
             }
 
             // Model Proportion Stacked Bar + Legend
-            if !bill.topModels.isEmpty {
+            let visibleTopModels: [BreakdownItem] = {
+                let filtered = bill.topModels.filter {
+                    BillFormatting.isDisplayableCost(usd: $0.totals.costUSD, currency: currency, fxRateCNY: fxRateCNY)
+                }
+                return filtered.isEmpty ? bill.topModels : filtered
+            }()
+            if !visibleTopModels.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     GeometryReader { geo in
                         HStack(spacing: 2) {
-                            ForEach(bill.topModels.prefix(4)) { model in
+                            ForEach(visibleTopModels.prefix(4)) { model in
                                 let w = max(6, geo.size.width * CGFloat(max(0, model.shareOfCost)))
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                                     .fill(TideIOSStyle.modelColor(model.name))
@@ -1059,7 +1093,7 @@ private struct OceanPosterBillCard: View {
                     .frame(height: 8)
 
                     VStack(spacing: 5) {
-                        ForEach(bill.topModels.prefix(4)) { model in
+                        ForEach(visibleTopModels.prefix(4)) { model in
                             HStack(spacing: 6) {
                                 Circle()
                                     .fill(TideIOSStyle.modelColor(model.name))

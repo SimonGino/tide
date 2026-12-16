@@ -287,8 +287,12 @@ struct OverviewView: View {
         let accent = TideIOSStyle.providerColor(snapshot.provider)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: TideIOSStyle.providerSymbol(snapshot.provider))
-                    .font(.subheadline.weight(.semibold))
+                Image(TideIOSStyle.providerAssetName(snapshot.provider))
+                    .resizable()
+                    .renderingMode(.template)
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 15, height: 15)
                     .foregroundStyle(accent)
                     .frame(width: 24, height: 24)
                     .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))

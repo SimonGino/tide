@@ -13,14 +13,14 @@ enum TideIOSStyle {
         }
     }
 
-    static func providerSymbol(_ provider: ProviderID) -> String {
+    static func providerAssetName(_ provider: ProviderID) -> String {
         switch provider {
         case .claude:
-            return "sparkles"
+            return "brand-claude"
         case .antigravity:
-            return "globe.americas.fill"
+            return "brand-antigravity"
         case .codex:
-            return "terminal.fill"
+            return "brand-codex"
         }
     }
 

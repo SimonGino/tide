@@ -32,16 +32,16 @@ struct AnalyticsView: View {
                     .pickerStyle(.segmented)
 
                     if let analytics = store.currentAnalytics {
-                        summaryKPIStrip(analytics)
+                        summaryHeroCard(analytics)
+                        trendChartCard(analytics)
+                        breakdownCard(analytics)
                         if let heatmap = store.heatmap {
                             heatmapCard(heatmap)
                         }
-                        trendChartCard(analytics)
-                        breakdownCard(analytics)
+                        healthCard(analytics.health)
                         if !analytics.topSessions.isEmpty {
                             topSessionsCard(analytics.topSessions)
                         }
-                        healthCard(analytics.health)
                         if !analytics.subscriptionValues.isEmpty {
                             subscriptionValueCard(analytics.subscriptionValues)
                         }
@@ -117,27 +117,13 @@ struct AnalyticsView: View {
         )
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("90 天算力热力图")
-                        .font(.headline)
-                    Text("活跃 \(heatmap.activeDays) 天 · 连续 \(heatmap.currentStreakDays) 天 · 缓存省 \(savedText)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                Spacer()
-                Button {
-                    billRequest = BillPresentationRequest(
-                        dateKey: selectedHeatmapDay?.dateKey,
-                        periodKind: selectedHeatmapDay == nil ? .weekly : .daily
-                    )
-                } label: {
-                    Label("账单", systemImage: "doc.text.image")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("90 天算力热力图")
+                    .font(.headline)
+                Text("活跃 \(heatmap.activeDays) 天 · 连续 \(heatmap.currentStreakDays) 天 · 缓存省 \(savedText)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
 
             HStack(alignment: .top, spacing: 4) {
@@ -257,94 +243,105 @@ struct AnalyticsView: View {
         }
     }
 
-    // MARK: - KPI Strip
+    // MARK: - Unified Hero Summary Card
 
-    private func summaryKPIStrip(_ analytics: RemoteAnalyticsResponse) -> some View {
-        VStack(spacing: 10) {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                kpiTile(
-                    title: "估算等价费用",
-                    value: TideIOSStyle.currencyText(
+    private func summaryHeroCard(_ analytics: RemoteAnalyticsResponse) -> some View {
+        let fx = store.effectiveFXRateCNY
+        let hasSavings = analytics.totals.cacheSavingsUSD > 0.01
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("估算等价费用")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(analytics.totals.calls) 次请求")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(TideIOSStyle.currencyText(
                         usd: analytics.totals.costUSD,
                         currency: store.currency,
-                        fxRateCNY: store.effectiveFXRateCNY
-                    ),
-                    subtitle: "\(analytics.totals.calls) 次请求"
-                )
-                kpiTile(
-                    title: "总 Token",
-                    value: QuotaFormatter.compactTokenString(analytics.totals.totalTokens),
-                    subtitle: "输入 \(QuotaFormatter.compactTokenString(analytics.totals.inputTokens)) · 输出 \(QuotaFormatter.compactTokenString(analytics.totals.outputTokens))"
-                )
+                        fxRateCNY: fx
+                    ))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                    if hasSavings, let saveRate = analytics.totals.cacheSavingsRate {
+                        Text("缓存省 \(QuotaFormatter.percentString(saveRate * 100))")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.green)
+                    }
+                }
             }
 
-            if analytics.totals.cacheSavingsUSD > 0.01 {
-                HStack(spacing: 10) {
-                    Image(systemName: "sparkles")
-                        .font(.title3)
+            Divider()
+
+            HStack(alignment: .top, spacing: 12) {
+                if hasSavings {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                            Text("Prompt Cache 省下")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Text(TideIOSStyle.currencyText(
+                            usd: analytics.totals.cacheSavingsUSD,
+                            currency: store.currency,
+                            fxRateCNY: fx
+                        ))
+                        .font(.headline.weight(.bold))
                         .foregroundStyle(.green)
-                        .frame(width: 34, height: 34)
-                        .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Prompt Cache 省下")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(TideIOSStyle.currencyText(
-                                usd: analytics.totals.cacheSavingsUSD,
-                                currency: store.currency,
-                                fxRateCNY: store.effectiveFXRateCNY
-                            ))
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(.green)
-                            .monospacedDigit()
-
-                            if let saveRate = analytics.totals.cacheSavingsRate {
-                                Text("节省 \(QuotaFormatter.percentString(saveRate * 100))")
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.green.opacity(0.14), in: Capsule())
-                                    .foregroundStyle(.green)
-                            }
+                        if let hitRate = analytics.totals.cacheHitRate {
+                            Text("缓存命中 \(QuotaFormatter.percentString(hitRate * 100))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Spacer()
-
-                    Button("分享战报") {
-                        billRequest = BillPresentationRequest(
-                            dateKey: nil,
-                            periodKind: store.selectedRange == .day1 ? .daily : .weekly
-                        )
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Divider()
+                        .frame(height: 44)
                 }
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("总 Token")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(QuotaFormatter.compactTokenString(analytics.totals.totalTokens))
+                        .font(.headline.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Text("入 \(QuotaFormatter.compactTokenString(analytics.totals.inputTokens)) · 出 \(QuotaFormatter.compactTokenString(analytics.totals.outputTokens))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-
-    private func kpiTile(title: String, value: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.title2.weight(.bold))
-                .monospacedDigit()
-            Text(subtitle)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     // MARK: - Trend Chart
@@ -405,11 +402,15 @@ struct AnalyticsView: View {
     // MARK: - 3-Way Attribution Breakdown
 
     private func breakdownCard(_ analytics: RemoteAnalyticsResponse) -> some View {
-        let items: [BreakdownItem] = switch breakdownDimension {
+        let rawItems: [BreakdownItem] = switch breakdownDimension {
         case .agent: analytics.byAgent
         case .model: analytics.byModel
         case .provider: analytics.byProvider
         }
+        let filteredItems = analytics.totals.costUSD > 0
+            ? rawItems.filter { $0.totals.costUSD > 0 || $0.totals.totalTokens > 0 }
+            : rawItems
+        let items = filteredItems.isEmpty ? rawItems : filteredItems
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -435,9 +436,18 @@ struct AnalyticsView: View {
                         let itemTint = breakdownColor(for: item.name, dimension: breakdownDimension)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(alignment: .center, spacing: 6) {
-                                Circle()
-                                    .fill(itemTint)
-                                    .frame(width: 8, height: 8)
+                                let iconKind: ReceiptBrandIcon.Kind = switch breakdownDimension {
+                                case .agent: .agent
+                                case .model: .model
+                                case .provider: .provider
+                                }
+                                ReceiptBrandIcon(
+                                    name: item.name,
+                                    kind: iconKind,
+                                    size: breakdownDimension == .model ? 12 : 13,
+                                    slotWidth: 15,
+                                    tint: itemTint
+                                )
                                 Text(item.name)
                                     .font(.subheadline.weight(.medium))
                                     .lineLimit(1)
@@ -660,7 +670,18 @@ struct AnalyticsView: View {
                 .font(.headline)
 
             ForEach(values.prefix(6)) { item in
-                HStack {
+                let chTint = TideIOSStyle.channelColor(item.provider)
+                HStack(spacing: 10) {
+                    ReceiptBrandIcon(
+                        name: item.provider,
+                        kind: .provider,
+                        size: 14,
+                        slotWidth: 24,
+                        tint: chTint
+                    )
+                    .frame(width: 24, height: 24)
+                    .background(chTint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(item.provider) · \(item.accountLabel)")
                             .font(.subheadline.weight(.medium))

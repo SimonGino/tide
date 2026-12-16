@@ -18,6 +18,7 @@
 		AA1000080000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000080000000000000001 /* SettingsView.swift */; };
 		AA1000120000000000000001 /* QRScannerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000150000000000000001 /* QRScannerSheet.swift */; };
 		AA1000140000000000000001 /* DailyBillSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000190000000000000001 /* DailyBillSheet.swift */; };
+		AA1000160000000000000001 /* ReceiptBrandIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000230000000000000001 /* ReceiptBrandIcon.swift */; };
 		AA1000150000000000000001 /* ScreenshotShareOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000220000000000000001 /* ScreenshotShareOverlay.swift */; };
 		AA1000090000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA2000090000000000000001 /* Assets.xcassets */; };
 		AA1000100000000000000001 /* TideModels in Frameworks */ = {isa = PBXBuildFile; productRef = AA8000010000000000000001 /* TideModels */; };
@@ -70,6 +71,7 @@
 		AA2000080000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AA2000150000000000000001 /* QRScannerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerSheet.swift; sourceTree = "<group>"; };
 		AA2000190000000000000001 /* DailyBillSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DailyBillSheet.swift; sourceTree = "<group>"; };
+		AA2000230000000000000001 /* ReceiptBrandIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiptBrandIcon.swift; sourceTree = "<group>"; };
 		AA2000220000000000000001 /* ScreenshotShareOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotShareOverlay.swift; sourceTree = "<group>"; };
 		AA2000090000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA2000100000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -143,6 +145,7 @@
 				AA2000080000000000000001 /* SettingsView.swift */,
 				AA2000150000000000000001 /* QRScannerSheet.swift */,
 				AA2000190000000000000001 /* DailyBillSheet.swift */,
+				AA2000230000000000000001 /* ReceiptBrandIcon.swift */,
 				AA2000220000000000000001 /* ScreenshotShareOverlay.swift */,
 			);
 			path = Views;
@@ -289,6 +292,7 @@
 				AA1000080000000000000001 /* SettingsView.swift in Sources */,
 				AA1000120000000000000001 /* QRScannerSheet.swift in Sources */,
 				AA1000140000000000000001 /* DailyBillSheet.swift in Sources */,
+				AA1000160000000000000001 /* ReceiptBrandIcon.swift in Sources */,
 				AA1000150000000000000001 /* ScreenshotShareOverlay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
