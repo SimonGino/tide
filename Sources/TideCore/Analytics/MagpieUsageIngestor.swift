@@ -202,7 +202,8 @@ public struct MagpieUsageIngestor: Sendable {
                     cacheWrite: cacheWrite5m,
                     cacheWrite1h: cacheWrite1h
                 ) ?? 0.0
-                let isPriced = priceSpec != nil
+                let totalTokens = inTok + max(outTok, reasoningTok) + cacheReadTok + totalCacheWrite
+                let isPriced = (priceSpec != nil) || (isError && totalTokens == 0)
 
                 let tsEpoch = timestamp.timeIntervalSince1970
                 let hourEpoch = Int64(floor(tsEpoch / 3600.0)) * 3600

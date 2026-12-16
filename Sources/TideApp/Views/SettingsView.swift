@@ -436,7 +436,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("每个厂商默认自动只读本机 CLI 登录作为第 1 个账号；点击对应厂商右上角「+ 添加」可接入更多独立目录、Keychain 槽位或 claude-swap 账号。")
+                Text("每个厂商默认自动只读本机 CLI 登录或 Magpie 托管额度快照作为第 1 个账号；点击对应厂商右上角「+ 添加」可接入更多独立目录、Keychain 槽位或 claude-swap 账号。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -469,7 +469,7 @@ struct SettingsView: View {
                     Spacer(minLength: 0)
                 }
 
-                Text(sourceDescription(account.source))
+                Text(sourceDescription(for: account))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -525,7 +525,7 @@ struct SettingsView: View {
         let isLoggingIn = appState.activeBrowserLogin?.accountID == account.id
             && appState.activeBrowserLogin?.isInProgress == true
         let canLogin = appState.canStartBrowserLogin(for: account)
-        let hasLoginCmd = account.source != .systemDefault && appState.loginCommand(for: account) != nil
+        let hasLoginCmd = appState.loginCommand(for: account) != nil
 
         HStack(spacing: 6) {
             switch primary {
@@ -686,7 +686,43 @@ struct SettingsView: View {
                 text: "触发频率限制，建议 \(wait) 后重试\(suffix)",
                 color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
             )
-        case .loaded, .unconfigured, .idle, .loading:
+        case .loaded(let payload):
+            if let email = payload.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !email.isEmpty {
+                let lower = email.lowercased()
+                let duplicateAliases = appState.preferences.accounts
+                    .filter { $0.id != account.id && $0.isEnabled && $0.provider == account.provider }
+                    .compactMap { other -> String? in
+                        guard let otherEmail = appState.snapshot(for: other.id)?.state.activePayload?.accountEmail?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .lowercased(),
+                              otherEmail == lower else {
+                            return nil
+                        }
+                        return other.alias
+                    }
+                if !duplicateAliases.isEmpty {
+                    let joined = duplicateAliases.joined(separator: "、")
+                    return AccountStatusDetail(
+                        text: "与「\(joined)」登录了同一账号（\(email)），可能发生串号；请点击「重新浏览器登录」切换账号",
+                        color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+                    )
+                }
+            }
+            if account.provider == .antigravity,
+               account.source == .systemDefault,
+               payload.sourceLabel != MagpieQuotaReader.sourceLabel {
+                let enabledAgyCount = appState.preferences.accounts.filter { $0.provider == .antigravity && $0.isEnabled }.count
+                if enabledAgyCount > 1,
+                   !AntigravityProvider.hasFileToken(inHome: NSHomeDirectory()) {
+                    return AccountStatusDetail(
+                        text: "当前读取共享系统 Keychain，易与其他工具串号；点击「重新浏览器登录」可切换至文件隔离存储",
+                        color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+                    )
+                }
+            }
+            return nil
+        case .unconfigured, .idle, .loading:
             return nil
         }
     }
@@ -1698,16 +1734,27 @@ struct SettingsView: View {
         }
     }
 
-    private func sourceDescription(_ source: AccountSource) -> String {
-        switch source {
+    private func sourceDescription(for account: AccountIdentity) -> String {
+        let payload = appState.snapshot(for: account.id)?.state.activePayload
+        let emailSuffix = payload?.accountEmail.map { " · \($0)" } ?? ""
+        switch account.source {
         case .systemDefault:
-            "自动只读本机默认 CLI 登录"
+            if payload?.sourceLabel == MagpieQuotaReader.sourceLabel {
+                return "已自动只读 Magpie 托管额度快照\(emailSuffix)"
+            }
+            if account.provider == .antigravity {
+                let storage = AntigravityProvider.hasFileToken(inHome: NSHomeDirectory())
+                    ? "默认 CLI 文件隔离凭证"
+                    : "默认 CLI（系统 Keychain）"
+                return "\(storage)\(emailSuffix)"
+            }
+            return "自动只读本机默认 CLI / Magpie 托管额度\(emailSuffix)"
         case .isolatedProfile(let path):
-            "独立目录：\(path)"
+            return "独立目录：\(path)\(emailSuffix)"
         case .externalSwitcher(let tool, let slot):
-            "外部切号器：\(tool) (槽位 \(slot))"
+            return "外部切号器：\(tool) (槽位 \(slot))\(emailSuffix)"
         case .appKeychain(let slotID):
-            "Tide Keychain 槽位：\(slotID)"
+            return "Tide Keychain 槽位：\(slotID)\(emailSuffix)"
         }
     }
 }

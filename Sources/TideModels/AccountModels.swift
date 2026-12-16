@@ -135,11 +135,21 @@ public struct QuotaPayload: Codable, Equatable, Sendable {
     public let planBadge: String?
     public let windows: [QuotaWindow]
     public let fetchedAt: Date
+    public let sourceLabel: String?
+    public let accountEmail: String?
 
-    public init(planBadge: String?, windows: [QuotaWindow], fetchedAt: Date) {
+    public init(
+        planBadge: String?,
+        windows: [QuotaWindow],
+        fetchedAt: Date,
+        sourceLabel: String? = nil,
+        accountEmail: String? = nil
+    ) {
         self.planBadge = planBadge
         self.windows = windows
         self.fetchedAt = fetchedAt
+        self.sourceLabel = sourceLabel
+        self.accountEmail = accountEmail
     }
 }
 

@@ -73,7 +73,9 @@ struct TideCLIMain {
         let now = Date()
         for snap in snapshots {
             let plan = snap.planBadge.map { " (\($0))" } ?? ""
-            print("[\(snap.provider.displayName)] \(snap.alias)\(plan)")
+            let sourceTag = snap.state.activePayload?.sourceLabel.map { " [\($0)]" } ?? ""
+            let emailTag = snap.state.activePayload?.accountEmail.map { " <\($0)>" } ?? ""
+            print("[\(snap.provider.displayName)] \(snap.alias)\(plan)\(sourceTag)\(emailTag)")
             switch snap.state {
             case .loaded(let payload):
                 for win in payload.windows {

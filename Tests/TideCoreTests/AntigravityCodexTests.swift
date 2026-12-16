@@ -155,8 +155,68 @@ struct AntigravityCodexTests {
         #expect(runner.lastEnvOverrides["HOME"] == "/Users/test/.config/tide-agy-alt")
         #expect(runner.lastEnvOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1")
         #expect(runner.lastEnvOverrides["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true")
+        #expect(runner.lastEnvOverrides["GEMINI_HOME"] == "")
+        #expect(runner.lastEnvOverrides["ANTIGRAVITY_APP_DATA_DIR"] == "")
+        #expect(runner.lastEnvOverrides["AGY_ACP_FORCE_FILE_STORAGE"] == "")
         #expect(snapshot.windows.count == 1)
         #expect(snapshot.tightestPercent == 50.0)
+    }
+
+    @Test("AntigravityProvider forces file token storage on systemDefault when default file token exists and extracts email")
+    func antigravitySystemDefaultFileTokenIsolationAndEmail() async {
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+        files.files["/Users/test/.gemini/antigravity-cli/antigravity-oauth-token-unified"] = Data("token-present".utf8)
+        files.files["/Users/test/.gemini/antigravity-cli/cli.log"] = Data("""
+        I1216 00:47:49.330817 474 server_oauth.go:322] applyAuthResult: email=old@example.com, authMethod=consumer, quotaProject=
+        I1216 01:11:26.151899 1 server_oauth.go:322] applyAuthResult: email=primary@example.com, authMethod=consumer, quotaProject=
+        """.utf8)
+
+        let runner = MockProcessRunner()
+        runner.resultToReturn = ProcessResult(
+            exitCode: 0,
+            stdout: #"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g5","window":"5h","remaining_fraction":0.75}]}]}}}"#,
+            stderr: ""
+        )
+        let provider = AntigravityProvider(
+            processRunner: runner,
+            fileAccess: files,
+            environment: MockEnv(home: "/Users/test"),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000))
+        )
+        let account = AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
+        let snapshot = await provider.fetch(account: account)
+
+        #expect(runner.lastEnvOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1")
+        #expect(runner.lastEnvOverrides["HOME"] == nil)
+        #expect(runner.lastEnvOverrides["GEMINI_HOME"] == "")
+        #expect(runner.lastEnvOverrides["ANTIGRAVITY_APP_DATA_DIR"] == "")
+        #expect(snapshot.state.activePayload?.accountEmail == "primary@example.com")
+    }
+
+    @Test("AntigravityProvider preserves Keychain discovery on systemDefault when no default file token exists")
+    func antigravitySystemDefaultKeychainFallback() async {
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+
+        let runner = MockProcessRunner()
+        runner.resultToReturn = ProcessResult(
+            exitCode: 0,
+            stdout: #"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g5","window":"5h","remaining_fraction":0.8}]}]}}}"#,
+            stderr: ""
+        )
+        let provider = AntigravityProvider(
+            processRunner: runner,
+            fileAccess: files,
+            environment: MockEnv(home: "/Users/test"),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000))
+        )
+        let account = AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
+        _ = await provider.fetch(account: account)
+
+        #expect(runner.lastEnvOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "")
+        #expect(runner.lastEnvOverrides["GEMINI_HOME"] == "")
+        #expect(runner.lastEnvOverrides["ANTIGRAVITY_APP_DATA_DIR"] == "")
     }
 
     @Test("AntigravityProvider classifies unsigned isolated profile as authExpired and unsigned default as unconfigured")

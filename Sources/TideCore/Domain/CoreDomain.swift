@@ -13,9 +13,6 @@ public enum ProfileLoginCommand {
         proxyURL: String? = nil,
         systemProxyResolver: () -> String? = ProxyConfiguration.systemProxyURL
     ) -> String? {
-        guard case .isolatedProfile(let path) = account.source else { return nil }
-        let expanded = NSString(string: path).expandingTildeInPath
-        let quotedPath = shellQuote(expanded)
         let proxyPrefix: String
         if let normalized = ProxyConfiguration.effectiveProxyURL(
             mode: proxyMode,
@@ -27,14 +24,26 @@ public enum ProfileLoginCommand {
         } else {
             proxyPrefix = ""
         }
-        switch account.provider {
-        case .antigravity:
+
+        switch account.source {
+        case .systemDefault:
+            guard account.provider == .antigravity else { return nil }
             let quotedBin = shellQuote(agyPath)
-            return "\(proxyPrefix)HOME=\(quotedPath) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
-        case .claude:
-            return "\(proxyPrefix)CLAUDE_CONFIG_DIR=\(quotedPath) claude"
-        case .codex:
-            return "\(proxyPrefix)CODEX_HOME=\(quotedPath) codex login"
+            return "\(proxyPrefix)AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
+        case .isolatedProfile(let path):
+            let expanded = NSString(string: path).expandingTildeInPath
+            let quotedPath = shellQuote(expanded)
+            switch account.provider {
+            case .antigravity:
+                let quotedBin = shellQuote(agyPath)
+                return "\(proxyPrefix)HOME=\(quotedPath) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
+            case .claude:
+                return "\(proxyPrefix)CLAUDE_CONFIG_DIR=\(quotedPath) claude"
+            case .codex:
+                return "\(proxyPrefix)CODEX_HOME=\(quotedPath) codex login"
+            }
+        case .appKeychain, .externalSwitcher:
+            return nil
         }
     }
 }

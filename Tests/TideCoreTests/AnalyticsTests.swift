@@ -436,4 +436,55 @@ struct AnalyticsTests {
         #expect(decoded?["title"] == firstEvents[0].title)
         #expect(decoded?["body"] == firstEvents[0].body)
     }
+
+    @Test("Daily bill excludes zero-cost rejected models and only counts token-bearing unpriced calls")
+    func billExcludesZeroCostAndRejectedCalls() async throws {
+        let files = MutableMockFileAccess()
+        let pricing = MagpiePricingCatalog(
+            fxRateCNY: 6.7,
+            byCanonicalModel: [
+                "claude-opus-5-5": ModelPriceSpec(inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.2, cacheWritePerMillion: 5)
+            ]
+        )
+
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = ISO8601DateFormatter().date(from: "2026-12-15T12:00:00Z")!
+
+        // 1. Valid priced call
+        let pricedLine = "{\"t\":\"2026-12-15T10:00:00Z\",\"agent\":\"claude\",\"provider\":\"claude\",\"model\":\"claude-opus-5-5\",\"in\":100000,\"out\":50000,\"status\":200}\n"
+        // 2. Rejected 404 unknown model with 0 tokens (must NOT appear in bill breakdown or unpricedCalls)
+        let rejectedLine = "{\"t\":\"2026-12-15T10:05:00Z\",\"agent\":\"claude\",\"provider\":\"\",\"req\":\"group/auto-claude-haiku-5-5\",\"model\":\"group/auto-claude-haiku-5-5\",\"in\":0,\"out\":0,\"status\":404,\"err\":\"unknown model\",\"rejected\":true}\n"
+        // 3. Agent with ONLY rejected 0-token calls (must NOT appear in bill agentBreakdowns)
+        let rejectedOnlyAgentLine = "{\"t\":\"2026-12-15T10:06:00Z\",\"agent\":\"memory\",\"provider\":\"\",\"req\":\"group/auto-claude-haiku-5-5\",\"model\":\"group/auto-claude-haiku-5-5\",\"in\":0,\"out\":0,\"status\":404,\"err\":\"unknown model\",\"rejected\":true}\n"
+        // 4. Genuine token-bearing call for an unpriced model (must increment unpricedCalls, still excluded from $0 cost lines)
+        let realUnpricedLine = "{\"t\":\"2026-12-15T10:10:00Z\",\"agent\":\"claude\",\"provider\":\"custom\",\"model\":\"mystery-local-7b\",\"in\":5000,\"out\":1000,\"status\":200}\n"
+
+        files.setFile(
+            path: "/mock/usage.jsonl",
+            data: Data((pricedLine + rejectedLine + rejectedOnlyAgentLine + realUnpricedLine).utf8),
+            inode: 700
+        )
+
+        let store = try UsageHistoryStore(databasePath: ":memory:")
+        let ingestor = MagpieUsageIngestor(
+            fileAccess: files,
+            clock: FixedAnalyticsClock(date: now),
+            usagePath: "/mock/usage.jsonl"
+        )
+        _ = try await ingestor.ingestIncremental(into: store, pricing: pricing, calendar: utcCalendar)
+
+        let engine = AnalyticsQueryEngine(store: store, clock: FixedAnalyticsClock(date: now))
+        let bill = await engine.buildBill(dateKey: "2026-12-15", periodKind: .daily, fxRateCNY: 6.7, now: now, calendar: utcCalendar)
+
+        // All 4 calls still count in totals/errors, but only the 1 real token-bearing unpriced call counts as unpriced.
+        #expect(bill.totals.calls == 4)
+        #expect(bill.totals.errorCalls == 2)
+        #expect(bill.unpricedCalls == 1)
+
+        // Zero-cost models and zero-cost agents are omitted from the bill breakdown.
+        #expect(bill.agentBreakdowns.map(\.name) == ["claude"])
+        #expect(bill.agentBreakdowns[0].models.map(\.name) == ["claude-opus-5-5"])
+        #expect(bill.topModels.map(\.name) == ["claude-opus-5-5"])
+    }
 }

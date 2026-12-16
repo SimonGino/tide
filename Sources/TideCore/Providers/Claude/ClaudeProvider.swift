@@ -192,6 +192,7 @@ public struct ClaudeProvider: QuotaProviderAdapter {
     private let environment: EnvironmentReading
     private let clock: ClockProviding
     private let allowForeignKeychainRead: Bool
+    private let magpieQuotasPath: String
 
     public init(
         http: HTTPClient = URLSessionHTTPClient(),
@@ -200,7 +201,8 @@ public struct ClaudeProvider: QuotaProviderAdapter {
         keychain: KeychainAccessing = SecurityKeychainAccessor(),
         environment: EnvironmentReading = ProcessEnvironmentReader(),
         clock: ClockProviding = SystemClock(),
-        allowForeignKeychainRead: Bool = false
+        allowForeignKeychainRead: Bool = false,
+        magpieQuotasPath: String = MagpieQuotaReader.defaultQuotasPath
     ) {
         self.http = http
         self.processRunner = processRunner
@@ -209,6 +211,7 @@ public struct ClaudeProvider: QuotaProviderAdapter {
         self.environment = environment
         self.clock = clock
         self.allowForeignKeychainRead = allowForeignKeychainRead
+        self.magpieQuotasPath = magpieQuotasPath
     }
 
     public func loadCredentials(for source: AccountSource) -> ClaudeOAuthCredentials? {
@@ -292,12 +295,30 @@ public struct ClaudeProvider: QuotaProviderAdapter {
         return nil
     }
 
+    private func magpieFallbackSnapshot(for account: AccountIdentity, now: Date) -> AccountSnapshot? {
+        guard account.source == .systemDefault else { return nil }
+        let reader = MagpieQuotaReader(fileAccess: fileAccess, quotasPath: magpieQuotasPath)
+        guard let payload = reader.latestQuota(for: .claude, now: now) else { return nil }
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: .claude,
+            alias: account.alias,
+            source: account.source,
+            isActive: account.isDefaultActive,
+            state: .loaded(payload)
+        )
+    }
+
     public func fetch(account: AccountIdentity) async -> AccountSnapshot {
         if case .externalSwitcher(let tool, let slot) = account.source {
             return await fetchViaExternalSwitcher(account: account, tool: tool, slot: slot)
         }
 
+        let now = clock.now()
         guard let credentials = loadCredentials(for: account.source) else {
+            if let fallback = magpieFallbackSnapshot(for: account, now: now) {
+                return fallback
+            }
             let hint = allowForeignKeychainRead
                 ? "未找到 Claude OAuth 凭证（请先登录 claude CLI 或在设置中添加账号）"
                 : "未找到 Claude 本地凭证文件（可在设置中添加账号或开启 Keychain 读取）"
@@ -311,8 +332,10 @@ public struct ClaudeProvider: QuotaProviderAdapter {
             )
         }
 
-        let now = clock.now()
         if credentials.isExpired(at: now) {
+            if let fallback = magpieFallbackSnapshot(for: account, now: now) {
+                return fallback
+            }
             return AccountSnapshot(
                 accountID: account.id,
                 provider: .claude,
@@ -346,6 +369,10 @@ public struct ClaudeProvider: QuotaProviderAdapter {
                 state: .loaded(payload)
             )
         } catch let failure as ProviderFailure {
+            if failure.kind == .authentication,
+               let fallback = magpieFallbackSnapshot(for: account, now: now) {
+                return fallback
+            }
             let state: AccountLoadState = switch failure.kind {
             case .authentication:
                 .authExpired(message: failure.message, cached: nil)

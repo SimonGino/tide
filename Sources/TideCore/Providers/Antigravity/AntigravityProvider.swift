@@ -56,6 +56,17 @@ public struct AntigravityMapper: Sendable {
         return QuotaPayload(planBadge: planBadge, windows: windows, fetchedAt: now)
     }
 
+    public static func map(stdout: String, now: Date, accountEmail: String?) throws -> QuotaPayload {
+        let base = try map(stdout: stdout, now: now)
+        return QuotaPayload(
+            planBadge: base.planBadge,
+            windows: base.windows,
+            fetchedAt: base.fetchedAt,
+            sourceLabel: base.sourceLabel,
+            accountEmail: accountEmail
+        )
+    }
+
     private static func shortGroupLabel(_ name: String) -> String {
         let lower = name.lowercased()
         if lower.contains("gemini") { return "Gemini" }
@@ -100,6 +111,7 @@ public struct AntigravityProvider: QuotaProviderAdapter {
     private let proxyMode: ProxyMode
     private let proxyURL: String?
     private let systemProxyResolver: @Sendable () -> String?
+    private let magpieQuotasPath: String
 
     public init(
         processRunner: ProcessRunning = LocalProcessRunner(),
@@ -109,7 +121,8 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         retryDelayNanoseconds: UInt64 = 400_000_000,
         proxyMode: ProxyMode = .system,
         proxyURL: String? = nil,
-        systemProxyResolver: @escaping @Sendable () -> String? = ProxyConfiguration.systemProxyURL
+        systemProxyResolver: @escaping @Sendable () -> String? = ProxyConfiguration.systemProxyURL,
+        magpieQuotasPath: String = MagpieQuotaReader.defaultQuotasPath
     ) {
         self.processRunner = processRunner
         self.fileAccess = fileAccess
@@ -119,6 +132,7 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         self.proxyMode = proxyMode
         self.proxyURL = proxyURL
         self.systemProxyResolver = systemProxyResolver
+        self.magpieQuotasPath = magpieQuotasPath
     }
 
     public func resolveCLIPath() -> String? {
@@ -139,8 +153,77 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         return nil
     }
 
+    /// Checks whether a file-based `agy` OAuth token exists under `<home>/.gemini/antigravity-cli`.
+    /// When present, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` must be passed so `agy` 1.5.16+ reads the
+    /// file token instead of falling back to the shared macOS Keychain.
+    public static func hasFileToken(
+        inHome homePath: String,
+        fileAccess: FileAccessing = LocalFileAccessor()
+    ) -> Bool {
+        let cliDir = (fileAccess.expandPath(homePath) as NSString)
+            .appendingPathComponent(".gemini/antigravity-cli")
+        let candidates = [
+            (cliDir as NSString).appendingPathComponent("antigravity-oauth-token-unified"),
+            (cliDir as NSString).appendingPathComponent("antigravity-oauth-token")
+        ]
+        return candidates.contains { fileAccess.fileExists(atPath: $0) }
+    }
+
+    /// Environment overrides that prevent inherited IDE/harness Antigravity variables from leaking
+    /// into Tide's `agy` subprocesses.
+    public static let scrubbedInheritedEnvironmentKeys: [String] = [
+        "GEMINI_HOME",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "AGY_ACP_FORCE_FILE_STORAGE"
+    ]
+
+    static func parseLoggedInEmail(fromLogText text: String) -> String? {
+        let marker = "applyAuthResult: email="
+        for rawLine in text.split(whereSeparator: \.isNewline).reversed() {
+            guard let range = rawLine.range(of: marker) else { continue }
+            let tail = rawLine[range.upperBound...]
+            let emailPart = tail.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first
+                ?? tail
+            let candidate = emailPart.trimmingCharacters(in: .whitespacesAndNewlines)
+            if candidate.contains("@"),
+               !candidate.isEmpty,
+               candidate.rangeOfCharacter(from: .whitespacesAndNewlines) == nil {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private func readLoggedInEmail(inHome homePath: String) -> String? {
+        let logPath = (fileAccess.expandPath(homePath) as NSString)
+            .appendingPathComponent(".gemini/antigravity-cli/cli.log")
+        guard fileAccess.fileExists(atPath: logPath),
+              let data = try? fileAccess.readData(atPath: logPath),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return Self.parseLoggedInEmail(fromLogText: text)
+    }
+
+    private func magpieFallbackSnapshot(for account: AccountIdentity, now: Date) -> AccountSnapshot? {
+        guard account.source == .systemDefault else { return nil }
+        let reader = MagpieQuotaReader(fileAccess: fileAccess, quotasPath: magpieQuotasPath)
+        guard let payload = reader.latestQuota(for: .antigravity, now: now) else { return nil }
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: .antigravity,
+            alias: account.alias,
+            source: account.source,
+            isActive: account.isDefaultActive,
+            state: .loaded(payload)
+        )
+    }
+
     public func fetch(account: AccountIdentity) async -> AccountSnapshot {
         guard let cliPath = resolveCLIPath() else {
+            if let fallback = magpieFallbackSnapshot(for: account, now: clock.now()) {
+                return fallback
+            }
             return AccountSnapshot(
                 accountID: account.id,
                 provider: .antigravity,
@@ -156,12 +239,21 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             customProxyURL: proxyURL,
             systemProxyResolver: systemProxyResolver
         )
+        for key in Self.scrubbedInheritedEnvironmentKeys {
+            envOverrides[key] = ""
+        }
         envOverrides["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        let effectiveHome: String
         switch account.source {
         case .systemDefault:
-            break
+            effectiveHome = fileAccess.expandPath(environment.homeDirectoryPath())
+            envOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = Self.hasFileToken(
+                inHome: effectiveHome,
+                fileAccess: fileAccess
+            ) ? "1" : ""
         case .isolatedProfile(let path):
             let expanded = fileAccess.expandPath(path)
+            effectiveHome = expanded
             // agy stores profile data in $HOME/.gemini/antigravity-cli and falls back to shared Keychain
             // unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 is set.
             envOverrides["HOME"] = expanded
@@ -187,7 +279,8 @@ public struct AntigravityProvider: QuotaProviderAdapter {
                     timeout: 25.0
                 )
                 if result.exitCode == 0 {
-                    let payload = try AntigravityMapper.map(stdout: result.stdout, now: clock.now())
+                    let email = readLoggedInEmail(inHome: effectiveHome)
+                    let payload = try AntigravityMapper.map(stdout: result.stdout, now: clock.now(), accountEmail: email)
                     return AccountSnapshot(
                         accountID: account.id,
                         provider: .antigravity,
@@ -208,17 +301,27 @@ public struct AntigravityProvider: QuotaProviderAdapter {
                     continue
                 }
 
+                let classified = Self.classifyErrorState(
+                    exitCode: result.exitCode,
+                    output: errText,
+                    source: account.source
+                )
+                if case .unconfigured = classified,
+                   let fallback = magpieFallbackSnapshot(for: account, now: clock.now()) {
+                    return fallback
+                }
+                if case .authExpired = classified,
+                   let fallback = magpieFallbackSnapshot(for: account, now: clock.now()) {
+                    return fallback
+                }
+
                 return AccountSnapshot(
                     accountID: account.id,
                     provider: .antigravity,
                     alias: account.alias,
                     source: account.source,
                     isActive: account.isDefaultActive,
-                    state: Self.classifyErrorState(
-                        exitCode: result.exitCode,
-                        output: errText,
-                        source: account.source
-                    )
+                    state: classified
                 )
             } catch let failure as ProviderFailure {
                 if attempt < maxAttempts && failure.kind == .transient {

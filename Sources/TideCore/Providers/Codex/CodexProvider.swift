@@ -124,7 +124,7 @@ public struct CodexUsageMapper: Sendable {
         return nil
     }
 
-    private static func formatPlan(_ raw: String?) -> String? {
+    static func formatPlan(_ raw: String?) -> String? {
         guard let raw else { return nil }
         switch raw.lowercased() {
         case "prolite": return "Pro 100"
@@ -148,19 +148,22 @@ public struct CodexProvider: QuotaProviderAdapter {
     private let keychain: KeychainAccessing
     private let environment: EnvironmentReading
     private let clock: ClockProviding
+    private let magpieQuotasPath: String
 
     public init(
         http: HTTPClient = URLSessionHTTPClient(),
         fileAccess: FileAccessing = LocalFileAccessor(),
         keychain: KeychainAccessing = SecurityKeychainAccessor(),
         environment: EnvironmentReading = ProcessEnvironmentReader(),
-        clock: ClockProviding = SystemClock()
+        clock: ClockProviding = SystemClock(),
+        magpieQuotasPath: String = MagpieQuotaReader.defaultQuotasPath
     ) {
         self.http = http
         self.fileAccess = fileAccess
         self.keychain = keychain
         self.environment = environment
         self.clock = clock
+        self.magpieQuotasPath = magpieQuotasPath
     }
 
     public func loadCredentials(for source: AccountSource) -> CodexCredentials? {
@@ -205,8 +208,26 @@ public struct CodexProvider: QuotaProviderAdapter {
         )
     }
 
+    private func magpieFallbackSnapshot(for account: AccountIdentity, now: Date) -> AccountSnapshot? {
+        guard account.source == .systemDefault else { return nil }
+        let reader = MagpieQuotaReader(fileAccess: fileAccess, quotasPath: magpieQuotasPath)
+        guard let payload = reader.latestQuota(for: .codex, now: now) else { return nil }
+        return AccountSnapshot(
+            accountID: account.id,
+            provider: .codex,
+            alias: account.alias,
+            source: account.source,
+            isActive: account.isDefaultActive,
+            state: .loaded(payload)
+        )
+    }
+
     public func fetch(account: AccountIdentity) async -> AccountSnapshot {
+        let now = clock.now()
         guard let credentials = loadCredentials(for: account.source) else {
+            if let fallback = magpieFallbackSnapshot(for: account, now: now) {
+                return fallback
+            }
             return AccountSnapshot(
                 accountID: account.id,
                 provider: .codex,
@@ -243,6 +264,10 @@ public struct CodexProvider: QuotaProviderAdapter {
                 state: .loaded(payload)
             )
         } catch let failure as ProviderFailure {
+            if failure.kind == .authentication,
+               let fallback = magpieFallbackSnapshot(for: account, now: clock.now()) {
+                return fallback
+            }
             let state: AccountLoadState = switch failure.kind {
             case .authentication:
                 .authExpired(message: failure.message, cached: nil)

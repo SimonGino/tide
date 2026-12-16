@@ -269,6 +269,18 @@ struct DomainTests {
         let cmd = ProfileLoginCommand.command(for: agyAcc, agyPath: "/Users/wqq/.local/bin/agy")
         #expect(cmd == "HOME='/Users/wqq/Library/Application Support/Tide/profiles/agy-1' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 '/Users/wqq/.local/bin/agy' login")
 
+        let agyDefault = AccountIdentity(
+            provider: .antigravity,
+            alias: "默认",
+            source: .systemDefault,
+            isDefaultActive: true
+        )
+        let defaultCmd = ProfileLoginCommand.command(for: agyDefault, agyPath: "/Users/wqq/.local/bin/agy")
+        #expect(defaultCmd == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 '/Users/wqq/.local/bin/agy' login")
+
+        let codexDefault = AccountIdentity(provider: .codex, alias: "主力", source: .systemDefault, isDefaultActive: true)
+        #expect(ProfileLoginCommand.command(for: codexDefault) == nil)
+
         let codexAcc = AccountIdentity(
             provider: .codex,
             alias: "公司",

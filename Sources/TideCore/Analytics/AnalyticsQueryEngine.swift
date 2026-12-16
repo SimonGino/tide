@@ -556,9 +556,13 @@ public struct AnalyticsQueryEngine: Sendable {
         var agentModelMap: [String: [String: UsageTotals]] = [:]
         var providerMap: [String: UsageTotals] = [:]
         var lateNightCalls = 0
+        var unpricedCalls = 0
 
         for row in periodRows {
             totals.add(row.totals)
+            if row.totals.totalTokens > 0 {
+                unpricedCalls += max(0, row.totals.calls - row.totals.pricedCalls)
+            }
             var m = modelMap[row.model] ?? .zero
             m.add(row.totals)
             modelMap[row.model] = m
@@ -614,15 +618,27 @@ public struct AnalyticsQueryEngine: Sendable {
         let peakLabel = (peakBucket?.totals.calls ?? 0) > 0 ? peakBucket?.label : nil
         let peakCost = (peakBucket?.totals.calls ?? 0) > 0 ? peakBucket?.totals.costUSD : nil
 
-        let topModels = Array(buildBreakdown(from: modelMap, overall: totals).prefix(6))
-        let topAgents = Array(buildBreakdown(from: agentMap, overall: totals).prefix(5))
-        let topProviders = Array(buildBreakdown(from: providerMap, overall: totals).prefix(5))
+        let hasBillableSpend = totals.costUSD > 0
+        let allModels = buildBreakdown(from: modelMap, overall: totals)
+        let allAgents = buildBreakdown(from: agentMap, overall: totals)
+        let allProviders = buildBreakdown(from: providerMap, overall: totals)
 
-        let agentBreakdowns: [BillAgentBreakdown] = buildBreakdown(from: agentMap, overall: totals)
+        let filteredModels = hasBillableSpend ? allModels.filter { $0.totals.costUSD > 0 } : allModels
+        let filteredAgents = hasBillableSpend ? allAgents.filter { $0.totals.costUSD > 0 } : allAgents
+        let filteredProviders = hasBillableSpend ? allProviders.filter { $0.totals.costUSD > 0 } : allProviders
+
+        let topModels = Array(filteredModels.prefix(6))
+        let topAgents = Array(filteredAgents.prefix(5))
+        let topProviders = Array(filteredProviders.prefix(5))
+
+        let agentBreakdowns: [BillAgentBreakdown] = filteredAgents
             .prefix(10)
             .map { agentItem in
                 let nestedMap = agentModelMap[agentItem.name] ?? [:]
-                let nestedModels = Array(buildBreakdown(from: nestedMap, overall: agentItem.totals).prefix(8))
+                let rawNested = buildBreakdown(from: nestedMap, overall: agentItem.totals)
+                let nestedModels = Array(
+                    (hasBillableSpend ? rawNested.filter { $0.totals.costUSD > 0 } : rawNested).prefix(8)
+                )
                 return BillAgentBreakdown(
                     name: agentItem.name,
                     totals: agentItem.totals,
@@ -632,7 +648,6 @@ public struct AnalyticsQueryEngine: Sendable {
             }
 
         let currentStreakDays = await computeStreakDays(upToDayStart: targetDayStart, calendar: calendar)
-        let unpricedCalls = max(0, totals.calls - totals.pricedCalls)
 
         let topSession = await store.fetchTopSessions(
             fromDayEpoch: periodStartEpoch,
