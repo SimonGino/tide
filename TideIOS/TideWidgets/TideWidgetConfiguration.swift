@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import TideModels
+import WidgetKit
 
 enum WidgetCurrencyOption: String, AppEnum {
     case usd
@@ -81,6 +82,7 @@ struct RefreshTideWidgetIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
+        WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
 }
