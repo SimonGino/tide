@@ -4,8 +4,10 @@ import TideModels
 
 struct OverviewView: View {
     @Bindable var store: TideIOSStore
+    var onOpenSettings: (() -> Void)? = nil
     @State private var chartMode: ChartMode = .hourlyToday
     @State private var isShowingScanner = false
+    @State private var isShowingQuotaHistory = false
     @State private var billRequest: BillPresentationRequest?
 
     private enum ChartMode: String, CaseIterable, Identifiable {
@@ -18,6 +20,10 @@ struct OverviewView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    if store.isDemoMode {
+                        demoModeBanner
+                    }
+
                     if store.isOffline || store.errorMessage != nil {
                         statusBanner
                     }
@@ -44,7 +50,7 @@ struct OverviewView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Tide 概览")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         store.currency = (store.currency == .usd) ? .cny : .usd
                     } label: {
@@ -54,8 +60,29 @@ struct OverviewView: View {
                             .padding(.vertical, 4)
                             .background(.thinMaterial, in: Capsule())
                     }
+
+                    Button {
+                        store.strictAccountMasking.toggle()
+                    } label: {
+                        Label(
+                            store.strictAccountMasking ? "已隐藏" : "2A脱敏",
+                            systemImage: store.strictAccountMasking ? "eye.slash.fill" : "eye"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.thinMaterial, in: Capsule())
+                    }
+                    .accessibilityLabel(store.strictAccountMasking ? "已开启严格账号隐藏" : "开启严格账号隐藏")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        isShowingQuotaHistory = true
+                    } label: {
+                        Image(systemName: "chart.xyaxis.line")
+                    }
+                    .disabled(!store.isConfigured && !store.isDemoMode)
+
                     Button {
                         billRequest = BillPresentationRequest(dateKey: nil, periodKind: .daily)
                     } label: {
@@ -73,7 +100,7 @@ struct OverviewView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
-                    .disabled(!store.isConfigured || store.isTriggeringRemoteRefresh)
+                    .disabled((!store.isConfigured && !store.isDemoMode) || store.isTriggeringRemoteRefresh)
                 }
             }
             .refreshable {
@@ -86,7 +113,31 @@ struct OverviewView: View {
                     initialPeriodKind: req.periodKind
                 )
             }
+            .sheet(isPresented: $isShowingQuotaHistory) {
+                QuotaHistorySheet(store: store)
+            }
         }
+    }
+
+    // MARK: - Demo Banner
+
+    private var demoModeBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(TideIOSStyle.tideAccent)
+            Text("演示模式 · 本地模拟数据")
+                .font(.caption.weight(.semibold))
+            Spacer()
+            Button("退出") {
+                store.exitDemoMode()
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(TideIOSStyle.tideAccent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(TideIOSStyle.tideAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - Status Banner
@@ -287,21 +338,20 @@ struct OverviewView: View {
         let accent = TideIOSStyle.providerColor(snapshot.provider)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(TideIOSStyle.providerAssetName(snapshot.provider))
-                    .resizable()
-                    .renderingMode(.template)
-                    .interpolation(.high)
-                    .scaledToFit()
-                    .frame(width: 15, height: 15)
-                    .foregroundStyle(accent)
-                    .frame(width: 24, height: 24)
-                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                TideColorBrandIcon(
+                    name: snapshot.provider.displayName,
+                    kind: .provider,
+                    size: 24,
+                    cornerRadius: 6,
+                    tint: accent,
+                    pairing: store.pairingConfig
+                )
 
                 Text(snapshot.provider.displayName)
                     .font(.subheadline.weight(.semibold))
 
                 if !snapshot.alias.isEmpty {
-                    Text(snapshot.alias)
+                    Text(displayAccountLabel(snapshot.alias))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -339,6 +389,16 @@ struct OverviewView: View {
         }
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture {
+            isShowingQuotaHistory = true
+        }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("查看 7 天与 30 天配额历史走势")
+    }
+
+    private func displayAccountLabel(_ raw: String) -> String {
+        store.strictAccountMasking ? AccountPrivacyMasker.strictHide(raw) : raw
     }
 
     private func quotaWindowRow(_ window: QuotaWindow, delta: QuotaWindowDelta?) -> some View {
@@ -526,14 +586,24 @@ struct OverviewView: View {
         ContentUnavailableView {
             Label("尚未连接 Mac", systemImage: "qrcode.viewfinder")
         } description: {
-            Text("扫描 Mac 端 Tide「设置 → 网络与隐私」中的配对二维码即可一键连接。")
+            Text("扫描 Mac 端 Tide「设置 → 网络与隐私」中的配对二维码即可一键连接，也可以先用演示数据体验全部界面。")
         } actions: {
+            Button("前往设置配对 Mac") {
+                onOpenSettings?()
+            }
+            .buttonStyle(.borderedProminent)
+
             Button("扫码配对 Mac") {
                 isShowingScanner = true
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
+
+            Button("一键体验原型演示数据") {
+                store.enableDemoMode()
+            }
+            .buttonStyle(.bordered)
         }
-        .padding(.top, 50)
+        .padding(.top, 40)
         .sheet(isPresented: $isShowingScanner) {
             QRScannerSheet { config in
                 store.serverURL = config.baseURL

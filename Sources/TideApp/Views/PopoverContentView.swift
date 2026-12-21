@@ -17,8 +17,19 @@ struct PopoverContentView: View {
     let onOpenSettings: () -> Void
     let onQuit: () -> Void
     var onNaturalHeightChange: ((CGFloat) -> Void)? = nil
+    var popoverTab: MacPopoverTab = .quotas
+    var onSelectTab: ((MacPopoverTab) -> Void)? = nil
+    var onPollRoutingIncremental: (() async -> Void)? = nil
+    var routing: RemoteRoutingResponse? = nil
+    var todayOverview: RemoteOverviewResponse? = nil
+    var todayTopModels: [BreakdownItem] = []
+    var todayMismatchCount: Int = 0
+    var todayReroutedCount: Int = 0
+    var dailyBudgetUSD: Double = 25.0
+    var isDemoMode: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var expandedRouteID: Int64?
     @State private var measuredCardsHeight: CGFloat = 0
     @State private var measuredFooterHeight: CGFloat = 0
 
@@ -34,7 +45,7 @@ struct PopoverContentView: View {
 
                     VStack(alignment: .leading, spacing: 11) {
                         ScrollView(.vertical) {
-                            cardsList
+                            tabSection
                                 .padding(.horizontal, 13)
                                 .padding(.top, 12)
                         }
@@ -50,17 +61,95 @@ struct PopoverContentView: View {
                 staticBody
             }
         }
+        .onChange(of: routing?.selectedDate) { expandedRouteID = nil }
+        .task(id: popoverTab) {
+            guard popoverTab == .routing, !isDemoMode, let onPollRoutingIncremental else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                await onPollRoutingIncremental()
+            }
+        }
     }
 
     private var staticBody: some View {
         VStack(alignment: .leading, spacing: 11) {
-            cardsList
+            tabSection
             footerSection
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 12)
         .frame(width: TideTheme.popoverWidth)
         .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var tabSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tabSwitcher
+            tabContent
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            measuredCardsHeight = newHeight
+            reportNaturalHeight()
+        }
+    }
+
+    private var tabSwitcher: some View {
+        HStack(spacing: 3) {
+            ForEach(MacPopoverTab.allCases) { tab in
+                let isSelected = popoverTab == tab
+                Button {
+                    onSelectTab?(tab)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(tab.title)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(isSelected ? TideTheme.pillBackground(isSelected: true, colorScheme: colorScheme) : Color.clear)
+                            .shadow(
+                                color: isSelected ? Color.black.opacity(colorScheme == .dark ? 0.28 : 0.08) : .clear,
+                                radius: 2,
+                                y: 1
+                            )
+                    )
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(TideTheme.pillBackground(isSelected: false, colorScheme: colorScheme))
+        )
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch popoverTab {
+        case .quotas:
+            cardsList
+        case .routing:
+            PopoverRoutingObservabilityView(routing: routing, isDemoMode: isDemoMode, expandedRouteID: $expandedRouteID)
+        case .today:
+            PopoverTodayObservabilityView(
+                overview: todayOverview,
+                topModels: todayTopModels,
+                mismatchCount: todayMismatchCount,
+                reroutedCount: todayReroutedCount,
+                dailyBudgetUSD: dailyBudgetUSD
+            )
+        }
     }
 
     private var cardsList: some View {
@@ -90,12 +179,6 @@ struct PopoverContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { newHeight in
-            measuredCardsHeight = newHeight
-            reportNaturalHeight()
-        }
     }
 
     private var footerSection: some View {

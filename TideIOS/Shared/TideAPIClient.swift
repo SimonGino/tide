@@ -90,6 +90,49 @@ public struct TideAPIClient: Sendable {
         return try await request(path: "/api/v1/bill", method: "GET", queryItems: items)
     }
 
+    public func fetchLedger(
+        period: LedgerPeriod = .today, agent: String? = nil, model: String? = nil, provider: String? = nil,
+        statusFilter: LedgerStatusFilter = .all, query: String? = nil, limit: Int = 100
+    ) async throws -> RemoteLedgerResponse {
+        let items = [
+            URLQueryItem(name: "period", value: period.rawValue), URLQueryItem(name: "agent", value: agent),
+            URLQueryItem(name: "model", value: model), URLQueryItem(name: "provider", value: provider),
+            URLQueryItem(name: "filter", value: statusFilter.rawValue), URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "limit", value: String(limit))
+        ]
+        return try await request(path: "/api/v1/ledger", method: "GET", queryItems: items.filter { $0.value?.isEmpty == false })
+    }
+
+    public func fetchQuotaHistory(days: Int = 7) async throws -> RemoteQuotaHistoryResponse {
+        try await request(path: "/api/v1/quota-history", method: "GET", queryItems: [URLQueryItem(name: "days", value: String(days))])
+    }
+
+    public func fetchRecap(year: Int? = nil) async throws -> RemoteRecapResponse {
+        let items = year.map { [URLQueryItem(name: "year", value: String($0))] } ?? []
+        return try await request(path: "/api/v1/recap", method: "GET", queryItems: items)
+    }
+
+    public func fetchContextOverview(date: String? = nil) async throws -> RemoteContextOverviewResponse {
+        let items = date.map { [URLQueryItem(name: "date", value: $0)] } ?? []
+        return try await request(path: "/api/v1/context", method: "GET", queryItems: items)
+    }
+
+    public func fetchRouting(
+        date: String? = nil, limit: Int = 80, afterID: Int64? = nil, afterSeq: Int64? = nil, wait: Bool = false
+    ) async throws -> RemoteRoutingResponse {
+        var items = [URLQueryItem(name: "limit", value: String(limit))]
+        if let date { items.append(URLQueryItem(name: "date", value: date)) }
+        if let afterID { items.append(URLQueryItem(name: "afterId", value: String(afterID))) }
+        if let afterSeq { items.append(URLQueryItem(name: "afterSeq", value: String(afterSeq))) }
+        if wait { items.append(URLQueryItem(name: "wait", value: "1")) }
+        return try await request(path: "/api/v1/routing", method: "GET", queryItems: items, timeout: wait ? 30 : timeout)
+    }
+
+    public func fetchIconData(name: String) async throws -> Data {
+        try await requestData(path: "/api/v1/icon", method: "GET", queryItems: [URLQueryItem(name: "name", value: name)],
+                              timeout: timeout, accept: "image/*")
+    }
+
     public func triggerRefresh() async throws -> RemoteOverviewResponse {
         try await request(path: "/api/v1/refresh", method: "POST")
     }
@@ -97,8 +140,23 @@ public struct TideAPIClient: Sendable {
     private func request<T: Decodable>(
         path: String,
         method: String,
-        queryItems: [URLQueryItem] = []
+        queryItems: [URLQueryItem] = [],
+        timeout: TimeInterval? = nil
     ) async throws -> T {
+        let data = try await requestData(path: path, method: method, queryItems: queryItems,
+                                         timeout: timeout ?? self.timeout, accept: "application/json")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw TideAPIError.decodingFailed
+        }
+    }
+
+    private func requestData(
+        path: String, method: String, queryItems: [URLQueryItem], timeout: TimeInterval, accept: String
+    ) async throws -> Data {
         guard config.isValid else {
             throw TideAPIError.missingConfiguration
         }
@@ -115,13 +173,16 @@ public struct TideAPIClient: Sendable {
         var urlRequest = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         urlRequest.httpMethod = method
         urlRequest.setValue("Bearer \(config.token)", forHTTPHeaderField: "Authorization")
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+        urlRequest.setValue(accept, forHTTPHeaderField: "Accept")
 
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: urlRequest)
         } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
             throw TideAPIError.offline(error.localizedDescription)
         }
 
@@ -131,13 +192,7 @@ public struct TideAPIClient: Sendable {
 
         switch http.statusCode {
         case 200..<300:
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            do {
-                return try decoder.decode(T.self, from: data)
-            } catch {
-                throw TideAPIError.decodingFailed
-            }
+            return data
         case 401:
             throw TideAPIError.unauthorized
         case 429:

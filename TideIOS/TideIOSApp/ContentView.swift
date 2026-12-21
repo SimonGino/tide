@@ -11,13 +11,14 @@ struct ContentView: View {
     private enum AppTab: Hashable {
         case overview
         case analytics
+        case routing
         case settings
     }
 
     var body: some View {
         ZStack {
             TabView(selection: $selectedTab) {
-                OverviewView(store: store)
+                OverviewView(store: store, onOpenSettings: { selectedTab = .settings })
                     .tabItem {
                         Label("概览", systemImage: "gauge.with.dots.needle.67percent")
                     }
@@ -25,9 +26,15 @@ struct ContentView: View {
 
                 AnalyticsView(store: store)
                     .tabItem {
-                        Label("分析", systemImage: "chart.bar.xaxis")
+                        Label("用量", systemImage: "chart.bar.xaxis")
                     }
                     .tag(AppTab.analytics)
+
+                RoutingView(store: store, isActive: selectedTab == .routing)
+                    .tabItem {
+                        Label("路由", systemImage: "arrow.triangle.branch")
+                    }
+                    .tag(AppTab.routing)
 
                 SettingsView(store: store)
                     .tabItem {
@@ -36,8 +43,8 @@ struct ContentView: View {
                     .tag(AppTab.settings)
             }
             .onAppear {
-                if !store.isConfigured {
-                    selectedTab = .settings
+                if !store.isConfigured && !store.isDemoMode {
+                    selectedTab = .overview
                 }
             }
 

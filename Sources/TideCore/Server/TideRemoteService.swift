@@ -6,6 +6,9 @@ public actor TideRemoteService: RemoteAPIDataProvider {
     private let store: UsageHistoryStore
     private let ingestor: MagpieUsageIngestor
     private let balanceReader: MagpieBalanceReader
+    private let liveTraceClient: MagpieLiveTraceClient
+    private let routingReader: MagpieRoutingReader
+    private var cachedRoutingDay: MagpieRoutingReader.Day?
     private let queryEngine: AnalyticsQueryEngine
     private let alertEngine: AlertEngine
     private let webhookSender: WebhookAlertSender
@@ -22,6 +25,7 @@ public actor TideRemoteService: RemoteAPIDataProvider {
     private var lastPricingLoadedAt: Date?
     private var lastIngestAt: Date?
     private var lastIngestResult: IngestResult?
+    private var inFlightIngestTask: Task<IngestResult?, Never>?
     private var lastQuotaRefreshAt: Date?
 
     public init(
@@ -32,6 +36,7 @@ public actor TideRemoteService: RemoteAPIDataProvider {
         webhookSender: WebhookAlertSender = WebhookAlertSender(),
         fileAccess: FileAccessing = LocalFileAccessor(),
         clock: ClockProviding = SystemClock(),
+        liveTraceClient: MagpieLiveTraceClient? = nil,
         serverVersion: String = "0.1.1",
         hostName: String = ProcessInfo.processInfo.hostName,
         modelsPath: String = MagpiePricingCatalog.defaultModelsPath,
@@ -47,6 +52,8 @@ public actor TideRemoteService: RemoteAPIDataProvider {
         self.webhookSender = webhookSender
         self.fileAccess = fileAccess
         self.clock = clock
+        self.liveTraceClient = liveTraceClient ?? MagpieLiveTraceClient(clock: clock)
+        self.routingReader = MagpieRoutingReader(fileAccess: fileAccess)
         self.serverVersion = serverVersion
         self.hostName = hostName
         self.modelsPath = modelsPath
@@ -187,6 +194,54 @@ public actor TideRemoteService: RemoteAPIDataProvider {
         )
     }
 
+    public func ledgerResponse(
+        period: LedgerPeriod = .today, agent: String? = nil, model: String? = nil, provider: String? = nil,
+        statusFilter: LedgerStatusFilter = .all, query: String? = nil, limit: Int = 100
+    ) async -> RemoteLedgerResponse {
+        let now = clock.now()
+        return MagpieLedgerReader(fileAccess: fileAccess).buildLedger(
+            period: period, agent: agent, model: model, provider: provider, statusFilter: statusFilter,
+            query: query, limit: limit, pricing: loadPricingIfNeeded(now: now), now: now
+        )
+    }
+
+    public func quotaHistoryResponse(days: Int = 7) async -> RemoteQuotaHistoryResponse {
+        await MagpieQuotaHistoryReader(fileAccess: fileAccess).buildQuotaHistory(days: days, store: store, now: clock.now())
+    }
+
+    public func recapResponse(year: Int? = nil) async -> RemoteRecapResponse {
+        let now = clock.now()
+        let pricing = loadPricingIfNeeded(now: now)
+        _ = await ingestIfNeeded(pricing: pricing, now: now, force: false)
+        return await queryEngine.buildRecap(year: year, fxRateCNY: pricing.fxRateCNY, now: now)
+    }
+
+    public func contextOverviewResponse(date: String? = nil) async -> RemoteContextOverviewResponse {
+        routingReader.buildContextOverview(date: date, now: clock.now())
+    }
+
+    public func iconResponse(name: String) async -> (data: Data, contentType: String)? {
+        MagpieIconReader(fileAccess: fileAccess).readIcon(name: name)
+    }
+
+    public func routingResponse(
+        date: String? = nil, limit: Int = 80, afterID: Int64? = nil, afterSeq: Int64? = nil, wait: Bool = false
+    ) async -> RemoteRoutingResponse {
+        let pricing = loadPricingIfNeeded(now: clock.now())
+        if let date {
+            return routingReader.buildRouting(date: date, limit: limit, afterID: afterID, pricing: pricing, now: clock.now())
+        }
+        let trace = await liveTraceClient.fetchTrace(afterSeq: afterSeq, wait: wait, pricing: pricing)
+        // A long poll may span midnight. Do not combine yesterday's archive with a new live day.
+        let now = clock.now()
+        let today = MagpieLog.dayKey(now, calendar: .current)
+        let dates = routingReader.availableDates()
+        let selected = trace == nil ? (dates.first ?? today) : today
+        let day = routingReader.readDay(selected, limit: 250, pricing: pricing, cached: cachedRoutingDay)
+        cachedRoutingDay = day
+        return day.response(now: now, today: today, dates: dates, limit: limit, afterID: afterID, pricing: pricing, trace: trace)
+    }
+
     public func triggerManualRefresh() async -> RemoteOverviewResponse {
         let snapshots = await performManualRefresh()
         let now = clock.now()
@@ -217,25 +272,33 @@ public actor TideRemoteService: RemoteAPIDataProvider {
             modelsPath: modelsPath,
             fxRatePath: fxRatePath
         )
+        cachedRoutingDay = nil
         cachedPricing = fresh
         lastPricingLoadedAt = now
         return fresh
     }
 
     private func ingestIfNeeded(pricing: MagpiePricingCatalog, now: Date, force: Bool) async -> IngestResult? {
+        if let inFlightIngestTask { return await inFlightIngestTask.value }
         if !force,
            let last = lastIngestAt,
            now.timeIntervalSince(last) < 10.0,
            let prev = lastIngestResult {
             return prev
         }
-        do {
-            let result = try await ingestor.ingestIncremental(into: store, pricing: pricing)
-            lastIngestAt = now
-            lastIngestResult = result
-            return result
-        } catch {
-            return lastIngestResult
+        // Publish before suspending: all reentrant callers must share the same cursor read + commit.
+        let task = Task<IngestResult?, Never> {
+            defer { inFlightIngestTask = nil }
+            do {
+                let result = try await ingestor.ingestIncremental(into: store, pricing: pricing)
+                lastIngestAt = now
+                lastIngestResult = result
+                return result
+            } catch {
+                return lastIngestResult
+            }
         }
+        inFlightIngestTask = task
+        return await task.value
     }
 }

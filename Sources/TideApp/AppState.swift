@@ -47,6 +47,30 @@ enum RemoteServerStatus: Equatable {
     case failed(String)
 }
 
+enum MacPopoverTab: String, CaseIterable, Identifiable {
+    case quotas
+    case routing
+    case today
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .quotas: "配额"
+        case .routing: "实时路由"
+        case .today: "今日用量"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .quotas: "gauge.with.dots.needle.67percent"
+        case .routing: "arrow.triangle.branch"
+        case .today: "chart.bar.xaxis"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class TideAppState {
@@ -65,6 +89,17 @@ final class TideAppState {
     var remoteTokenPreview: String = ""
     var pairingQRRevision: Int = 0
     var webhookTestStatus: String?
+
+    // Read-only popover observability (Stage 2)
+    var recentRouting: RemoteRoutingResponse?
+    var todayReroutedCount: Int {
+        guard let recentRouting, recentRouting.isToday else { return 0 }
+        return recentRouting.stats.reroutedCount
+    }
+    var todayOverviewSummary: RemoteOverviewResponse?
+    var todayTopModels: [BreakdownItem] = []
+    var todayMismatchCount: Int = 0
+    var popoverTab: MacPopoverTab = .quotas
 
     private let store: AccountStore
     private let keychain: KeychainAccessing
@@ -96,6 +131,14 @@ final class TideAppState {
         self.lastUpdated = demoMode ? Date() : nil
         self.coordinator = QuotaRefreshCoordinator(registry: ProviderRegistry.live(allowClaudeKeychainRead: false))
 
+        if demoMode {
+            let now = Date()
+            self.recentRouting = PreviewFixtures.demoRoutingResponse(now: now)
+            self.todayOverviewSummary = PreviewFixtures.demoTodayOverview(now: now)
+            self.todayTopModels = PreviewFixtures.demoTodayTopModels()
+            self.todayMismatchCount = 2
+        }
+
         if !demoMode {
             // Start loading immediately on app launch (independent of popover open/close lifecycle).
             Task { [weak self] in
@@ -103,6 +146,8 @@ final class TideAppState {
             }
         }
     }
+
+    var isDemoMode: Bool { demoMode }
 
     var providerGroups: [ProviderGroup] {
         ProviderID.allCases.compactMap { provider in
@@ -245,6 +290,135 @@ final class TideAppState {
             tab: tab,
             focusVerificationCode: focusVerificationCode
         )
+    }
+
+    /// Daily budget used by the macOS popover's Today tab. Shared default $25 unless configured.
+    var popoverDailyBudgetUSD: Double {
+        if let configured = preferences.webhookAlert.dailyBudgetUSD, configured > 0 {
+            return configured
+        }
+        let shared = UserDefaults.standard.double(forKey: "tide.ios.dailyBudgetUSD")
+        return shared > 0 ? shared : 25.0
+    }
+
+    /// Reads recent routing, today's overview and top models directly in-process (zero HTTP overhead, read-only).
+    func refreshPopoverObservability() {
+        if demoMode {
+            let now = Date()
+            recentRouting = PreviewFixtures.demoRoutingResponse(now: now)
+            todayOverviewSummary = PreviewFixtures.demoTodayOverview(now: now)
+            todayTopModels = PreviewFixtures.demoTodayTopModels()
+            todayMismatchCount = 2
+            return
+        }
+
+        let service = remoteService
+        let snapshots = snapshots
+        Task { [weak self] in
+            let routing: RemoteRoutingResponse
+            let overview: RemoteOverviewResponse
+            let models: [BreakdownItem]
+            let mismatches: Int
+            if let service {
+                async let routingTask = service.routingResponse(date: nil, limit: 20, afterID: nil)
+                async let overviewTask = service.overviewResponse()
+                async let analyticsTask = service.analyticsResponse(range: .day1, sessionLimit: 1)
+                async let ledgerTask = service.ledgerResponse(period: .today, limit: 120)
+                (routing, overview, models, mismatches) = await (routingTask, overviewTask, analyticsTask.byModel,
+                                                               ledgerTask.kpis.servedMismatchCount)
+            } else {
+                (routing, overview, models, mismatches) = await Task.detached(priority: .utility) {
+                    Self.fallbackObservability(snapshots: snapshots)
+                }.value
+            }
+            guard let self else { return }
+            if routing.generatedAt >= (self.recentRouting?.generatedAt ?? .distantPast) {
+                self.recentRouting = routing
+            }
+            self.todayOverviewSummary = overview
+            self.todayTopModels = models
+            self.todayMismatchCount = mismatches
+        }
+    }
+
+    func refreshPopoverRoutingIncremental() async {
+        guard !demoMode, popoverTab == .routing else { return }
+        let previous = recentRouting
+        let isTrace = previous?.liveSource == "trace"
+        let afterID = !isTrace && previous?.isToday == true ? previous?.latestID : nil
+        let afterSeq = isTrace ? previous?.traceSeq : nil
+        let fresh: RemoteRoutingResponse
+        if let service = remoteService {
+            fresh = await service.routingResponse(
+                date: nil, limit: 20, afterID: afterID, afterSeq: afterSeq, wait: false
+            )
+        } else {
+            fresh = await Task.detached(priority: .utility) {
+                let pricing = MagpiePricingCatalog.load(fileAccess: LocalFileAccessor())
+                return MagpieRoutingReader().buildRouting(date: nil, limit: 20, afterID: afterID, pricing: pricing)
+            }.value
+        }
+        guard !Task.isCancelled, popoverTab == .routing,
+              recentRouting?.generatedAt == previous?.generatedAt else { return }
+        if let previous, afterID != nil || afterSeq != nil {
+            recentRouting = fresh.mergingIncrement(from: previous, limit: 20)
+        } else {
+            recentRouting = fresh
+        }
+    }
+
+    private nonisolated static func fallbackObservability(
+        snapshots: [AccountSnapshot]
+    ) -> (RemoteRoutingResponse, RemoteOverviewResponse, [BreakdownItem], Int) {
+        let now = Date()
+        let pricing = MagpiePricingCatalog.load(fileAccess: LocalFileAccessor())
+        let routing = MagpieRoutingReader().buildRouting(
+            date: nil, limit: 20, afterID: nil, pricing: pricing, now: now
+        )
+        let ledger = MagpieLedgerReader().buildLedger(
+            period: .today, limit: 120, pricing: pricing, now: now
+        )
+        let totalCost = ledger.kpis.totalCostUSD
+        let grouped = Dictionary(grouping: ledger.rows, by: \.model)
+        let topModels: [BreakdownItem] = grouped.map { model, rows in
+            let cost = rows.reduce(0) { $0 + $1.costUSD }
+            let savings = rows.reduce(0) { $0 + $1.cacheSavingsUSD }
+            let calls = rows.count
+            return BreakdownItem(
+                id: model,
+                name: model,
+                subtitle: rows.first?.provider,
+                totals: UsageTotals(
+                    calls: calls,
+                    costUSD: cost,
+                    cacheSavingsUSD: savings,
+                    pricedCalls: calls
+                ),
+                shareOfCost: totalCost > 0 ? cost / totalCost : 0,
+                shareOfCalls: ledger.kpis.totalCalls > 0 ? Double(calls) / Double(ledger.kpis.totalCalls) : 0
+            )
+        }
+        .sorted { $0.totals.costUSD > $1.totals.costUSD }
+        let hero = OverviewHeroSummary(
+            todayCostUSD: ledger.kpis.totalCostUSD,
+            todayCacheSavingsUSD: ledger.kpis.cacheSavingsUSD,
+            todayCalls: ledger.kpis.totalCalls,
+            todayEffectiveTokens: ledger.kpis.totalTokens,
+            todayTotalTokens: ledger.kpis.totalTokens,
+            fxRateCNY: ledger.fxRateCNY
+        )
+        let overview = RemoteOverviewResponse(
+            generatedAt: now,
+            hostName: ProcessInfo.processInfo.hostName,
+            hero: hero,
+            snapshots: snapshots,
+            windowDeltas: [],
+            balances: [],
+            hourlyToday: [],
+            dailyLast7Days: [],
+            fxRateCNY: ledger.fxRateCNY
+        )
+        return (routing, overview, Array(topModels.prefix(3)), ledger.kpis.servedMismatchCount)
     }
 
     func bootstrapIfNeeded() async {

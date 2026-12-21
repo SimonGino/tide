@@ -17,6 +17,50 @@ public struct AnalyticsQueryEngine: Sendable {
         self.clock = clock
     }
 
+    /// Strip local identities before deriving either the hero or the response snapshots.
+    private static func remoteSnapshot(_ snapshot: AccountSnapshot) -> AccountSnapshot {
+        let alias: String
+        switch snapshot.alias {
+        case "主力", "备用", "默认": alias = snapshot.alias
+        default:
+            let masked = AccountPrivacyMasker.maskEmailOrAccount(snapshot.alias) ?? "默认"
+            alias = String(masked.prefix { $0 != "@" })
+        }
+        let source: AccountSource = switch snapshot.source {
+        case .systemDefault: .systemDefault
+        case .isolatedProfile: .isolatedProfile(path: "isolated")
+        case .externalSwitcher: .externalSwitcher(tool: "external", slot: "slot")
+        case .appKeychain: .appKeychain(slotID: "keychain")
+        }
+        func publicLabel(_ value: String) -> Bool {
+            !value.contains("@") && !value.contains("/Users/") && !value.contains("/home/") && !value.contains("~/")
+        }
+        func sanitized(_ payload: QuotaPayload) -> QuotaPayload {
+            QuotaPayload(
+                planBadge: payload.planBadge.flatMap { publicLabel($0) ? $0 : nil },
+                windows: payload.windows.enumerated().map { index, window in
+                    QuotaWindow(id: publicLabel(window.id) ? window.id : "window-\(index)",
+                                label: publicLabel(window.label) ? window.label : "额度",
+                                remainingPercent: window.remainingPercent, resetsAt: window.resetsAt)
+                },
+                fetchedAt: payload.fetchedAt,
+                sourceLabel: payload.sourceLabel.flatMap { publicLabel($0) ? $0 : nil }, accountEmail: nil
+            )
+        }
+        // Provider errors and setup hints can contain CLI paths or login names.
+        let state: AccountLoadState = switch snapshot.state {
+        case .idle: .idle
+        case .loading(let cached): .loading(cached: cached.map(sanitized))
+        case .loaded(let payload): .loaded(sanitized(payload))
+        case .unconfigured: .unconfigured(hint: "请在 Mac 上配置账号。")
+        case .authExpired(_, let cached): .authExpired(message: "请在 Mac 上重新登录。", cached: cached.map(sanitized))
+        case .rateLimited(let retry, let cached): .rateLimited(retryAt: retry, cached: cached.map(sanitized))
+        case .error(_, let cached): .error(message: "额度刷新失败，请在 Mac 上查看详情。", cached: cached.map(sanitized))
+        }
+        return AccountSnapshot(accountID: snapshot.accountID, provider: snapshot.provider, alias: alias,
+                               source: source, isActive: snapshot.isActive, state: state)
+    }
+
     public func buildOverview(
         snapshots: [AccountSnapshot],
         fxRateCNY: Double?,
@@ -24,6 +68,7 @@ public struct AnalyticsQueryEngine: Sendable {
         now: Date? = nil,
         calendar: Calendar = .current
     ) async -> RemoteOverviewResponse {
+        let snapshots = snapshots.map(Self.remoteSnapshot)
         let referenceNow = now ?? clock.now()
         let todayStart = calendar.startOfDay(for: referenceNow)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart.addingTimeInterval(86_400)
@@ -382,6 +427,52 @@ public struct AnalyticsQueryEngine: Sendable {
         }
     }
 
+    public func buildRecap(
+        year: Int? = nil, fxRateCNY: Double?, now: Date? = nil, calendar: Calendar = .current
+    ) async -> RemoteRecapResponse {
+        let now = now ?? clock.now()
+        let years = await store.fetchAvailableYears(calendar: calendar)
+        let selected = year ?? years.first ?? calendar.component(.year, from: now)
+        var totals = UsageTotals()
+        var days: [String: UsageTotals] = [:], models: [String: UsageTotals] = [:]
+        var agents: [String: UsageTotals] = [:], providers: [String: UsageTotals] = [:]
+        if years.contains(selected), let start = calendar.date(from: DateComponents(year: selected, month: 1, day: 1)),
+           let end = calendar.date(byAdding: .year, value: 1, to: start) {
+            let rows = await store.fetchHourlyRows(from: Int64(start.timeIntervalSince1970), to: Int64(end.timeIntervalSince1970))
+            for row in rows where row.totals.calls > 0 {
+                let date = Date(timeIntervalSince1970: Double(row.hourEpoch))
+                totals.add(row.totals)
+                days[MagpieLog.dayKey(date, calendar: calendar), default: .zero].add(row.totals)
+                models[MagpieLog.display(row.model) ?? "unknown", default: .zero].add(row.totals)
+                agents[MagpieLog.display(row.agent) ?? "other", default: .zero].add(row.totals)
+                providers[MagpieLog.display(row.provider) ?? "unknown", default: .zero].add(row.totals)
+            }
+        }
+        func rank(_ items: [String: UsageTotals]) -> [RecapRankItem] {
+            items.map { name, usage in
+                RecapRankItem(id: name, name: name, calls: usage.calls, totalTokens: usage.totalTokens,
+                              costUSD: usage.costUSD, shareOfTokens: Double(usage.totalTokens) / Double(max(1, totals.totalTokens)))
+            }.sorted { a, b in
+                a.totalTokens == b.totalTokens ? a.name < b.name : a.totalTokens > b.totalTokens
+            }
+        }
+        let busiest = days.max { a, b in
+            if a.value.calls != b.value.calls { return a.value.calls < b.value.calls }
+            if a.value.totalTokens != b.value.totalTokens { return a.value.totalTokens < b.value.totalTokens }
+            return a.key > b.key
+        }.map { key, usage in
+            RecapBusiestDay(dateKey: key, calls: usage.calls, totalTokens: usage.totalTokens, costUSD: usage.costUSD)
+        }
+        return RemoteRecapResponse(
+            generatedAt: now, year: selected, availableYears: years, fromDate: days.keys.min(), toDate: days.keys.max(),
+            totalCalls: totals.calls, totalTokens: totals.totalTokens, inputTokens: totals.inputTokens,
+            outputTokens: totals.outputTokens, cacheReadTokens: totals.cacheReadTokens, cacheWriteTokens: totals.cacheWriteTokens,
+            reasoningTokens: totals.reasoningTokens, costUSD: totals.costUSD, cacheSavingsUSD: totals.cacheSavingsUSD,
+            activeDays: days.count, busiestDay: busiest, topModels: rank(models), topAgents: rank(agents),
+            topProviders: rank(providers), fxRateCNY: fxRateCNY
+        )
+    }
+
     // MARK: - Heatmap & Shareable AI Bill
 
     public func buildHeatmap(
@@ -390,7 +481,7 @@ public struct AnalyticsQueryEngine: Sendable {
         now: Date? = nil,
         calendar: Calendar = .current
     ) async -> RemoteHeatmapResponse {
-        let dayCount = min(max(requestedDays, 7), 365)
+        let dayCount = min(max(requestedDays, 7), 371)
         let referenceNow = now ?? clock.now()
         let todayStart = calendar.startOfDay(for: referenceNow)
         let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart) ?? todayStart.addingTimeInterval(86_400)

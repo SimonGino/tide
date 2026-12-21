@@ -61,21 +61,25 @@ private struct MagpieUsageLine: Decodable {
 /// Uses `inode + byteOffset` cursor tracking so only newly appended bytes are parsed on subsequent runs.
 public struct MagpieUsageIngestor: Sendable {
     public static let defaultUsagePath = "~/.config/magpie/usage.jsonl"
+    public static let defaultArchiveDirectory = "~/.config/magpie/usage-archive"
 
     private let fileAccess: FileAccessing
     private let clock: ClockProviding
     private let usagePath: String
+    private let archiveDirectory: String
     private let chunkSizeBytes: Int
 
     public init(
         fileAccess: FileAccessing = LocalFileAccessor(),
         clock: ClockProviding = SystemClock(),
         usagePath: String = defaultUsagePath,
+        archiveDirectory: String = defaultArchiveDirectory,
         chunkSizeBytes: Int = 4 * 1024 * 1024
     ) {
         self.fileAccess = fileAccess
         self.clock = clock
         self.usagePath = usagePath
+        self.archiveDirectory = archiveDirectory
         self.chunkSizeBytes = max(64 * 1024, chunkSizeBytes)
     }
 
@@ -85,8 +89,19 @@ public struct MagpieUsageIngestor: Sendable {
         calendar: Calendar = .current
     ) async throws -> IngestResult {
         let resolvedPath = fileAccess.expandPath(usagePath)
-        guard fileAccess.fileExists(atPath: resolvedPath),
-              let meta = fileAccess.fileMetadata(atPath: resolvedPath) else {
+        let resolvedArchiveDir = fileAccess.expandPath(archiveDirectory)
+        let archivePaths: [String] = {
+            // Only scan archives when using the real archive dir alongside usage.jsonl
+            // (custom unit-test paths without archives naturally return []).
+            let entries = fileAccess.listDirectory(atPath: resolvedArchiveDir)
+                .filter { $0.hasSuffix(".jsonl.gz") && !$0.contains("/") && !$0.hasPrefix(".") }
+                .sorted()
+            return entries.map { resolvedArchiveDir + "/" + $0 }
+        }()
+
+        let hasLiveFile = fileAccess.fileExists(atPath: resolvedPath)
+        let liveMeta = hasLiveFile ? fileAccess.fileMetadata(atPath: resolvedPath) : nil
+        guard liveMeta != nil || !archivePaths.isEmpty else {
             return IngestResult(
                 sourceAvailable: false,
                 linesProcessed: 0,
@@ -95,36 +110,89 @@ public struct MagpieUsageIngestor: Sendable {
             )
         }
 
-        let existingCursor = await store.cursor(forSourcePath: resolvedPath)
+        // Check whether any archive is new/changed or usage.jsonl rotated/truncated.
         var didReset = false
         var startOffset: UInt64 = 0
         var runningTotalRecords = 0
+        var archiveRecordsAlreadyIngested = 0
+        var archivesNeedRebuild = false
 
-        if let existing = existingCursor {
+        for archivePath in archivePaths {
+            guard let aMeta = fileAccess.fileMetadata(atPath: archivePath) else { continue }
+            if let existing = await store.cursor(forSourcePath: archivePath),
+               existing.inode == aMeta.inode && existing.byteOffset == aMeta.size {
+                archiveRecordsAlreadyIngested += existing.ingestedRecords
+            } else {
+                archivesNeedRebuild = true
+            }
+        }
+
+        if let meta = liveMeta, let existing = await store.cursor(forSourcePath: resolvedPath) {
             if existing.inode == meta.inode && meta.size >= existing.byteOffset {
                 startOffset = existing.byteOffset
                 runningTotalRecords = existing.ingestedRecords
             } else {
-                // File rotated or truncated: rebuild cleanly from offset 0.
                 didReset = true
                 startOffset = 0
                 runningTotalRecords = 0
             }
         }
 
-        if !didReset && startOffset >= meta.size {
+        if archivesNeedRebuild {
+            didReset = true
+            startOffset = 0
+            runningTotalRecords = 0
+        }
+
+        let liveAlreadyUpToDate = liveMeta.map { startOffset >= $0.size } ?? true
+        if !didReset && liveAlreadyUpToDate {
             return IngestResult(
                 sourceAvailable: true,
                 linesProcessed: 0,
-                totalIngestedRecords: runningTotalRecords,
+                totalIngestedRecords: archiveRecordsAlreadyIngested + runningTotalRecords,
                 didResetCursor: false
             )
         }
 
         let decoder = JSONDecoder()
-        var currentOffset = startOffset
         var totalLinesProcessed = 0
         var needsTableReset = didReset
+        var archiveRunningTotal = archiveRecordsAlreadyIngested
+
+        if didReset && !archivePaths.isEmpty {
+            archiveRunningTotal = 0
+            for archivePath in archivePaths {
+                guard let aMeta = fileAccess.fileMetadata(atPath: archivePath),
+                      let rawCompressed = try? fileAccess.readData(atPath: archivePath),
+                      let decompressed = GzipDecompressor.decompress(rawCompressed, maxOutputBytes: 256 * 1024 * 1024) else {
+                    continue
+                }
+                let count = try await ingestBuffer(
+                    decompressed,
+                    sourcePath: archivePath,
+                    inode: aMeta.inode,
+                    fileSize: aMeta.size,
+                    decoder: decoder,
+                    pricing: pricing,
+                    calendar: calendar,
+                    store: store,
+                    needsTableReset: &needsTableReset
+                )
+                totalLinesProcessed += count
+                archiveRunningTotal += count
+            }
+        }
+
+        guard let meta = liveMeta else {
+            return IngestResult(
+                sourceAvailable: true,
+                linesProcessed: totalLinesProcessed,
+                totalIngestedRecords: archiveRunningTotal,
+                didResetCursor: didReset
+            )
+        }
+
+        var currentOffset = startOffset
 
         while currentOffset < meta.size {
             let remaining = meta.size - currentOffset
@@ -296,9 +364,161 @@ public struct MagpieUsageIngestor: Sendable {
         return IngestResult(
             sourceAvailable: true,
             linesProcessed: totalLinesProcessed,
-            totalIngestedRecords: runningTotalRecords,
+            totalIngestedRecords: archiveRunningTotal + runningTotalRecords,
             didResetCursor: didReset
         )
+    }
+
+    private func ingestBuffer(
+        _ buffer: Data,
+        sourcePath: String,
+        inode: UInt64,
+        fileSize: UInt64,
+        decoder: JSONDecoder,
+        pricing: MagpiePricingCatalog,
+        calendar: Calendar,
+        store: UsageHistoryStore,
+        needsTableReset: inout Bool
+    ) async throws -> Int {
+        var hourlyDeltas: [HourlyUsageDeltaKey: HourlyUsageDeltaValue] = [:]
+        var sessionDeltas: [SessionDailyDeltaKey: SessionDailyDeltaValue] = [:]
+        var sessionTopModelCost: [SessionDailyDeltaKey: (model: String, cost: Double)] = [:]
+        var fileLines = 0
+
+        var lineStart = buffer.startIndex
+        while lineStart < buffer.endIndex {
+            let lineEnd = buffer[lineStart...].firstIndex(of: 0x0A) ?? buffer.endIndex
+            let lineData = buffer[lineStart..<lineEnd]
+            lineStart = lineEnd < buffer.endIndex ? buffer.index(after: lineEnd) : buffer.endIndex
+
+            guard !lineData.isEmpty else { continue }
+            guard let record = try? decoder.decode(MagpieUsageLine.self, from: Data(lineData)),
+                  let timestamp = FastRFC3339Parser.parse(record.t) else {
+                continue
+            }
+            if Self.isNonLLMRecord(record) {
+                continue
+            }
+
+            fileLines += 1
+            let provider = normalizedDimension(record.provider, fallback: "路由拦截")
+            let agent = normalizedDimension(record.agent, fallback: "other")
+            let accountLabel = AccountLabelSanitizer.sanitize(provider: provider, rawAccount: record.providerAccount)
+            let rawModel = nonEmpty(record.served) ?? nonEmpty(record.model) ?? nonEmpty(record.req)
+            let canonicalModel = rawModel == nil ? "未匹配模型" : ModelNormalizer.normalize(rawModel)
+
+            let inTok = max(0, record.input ?? 0)
+            let outTok = max(0, record.output ?? 0)
+            let cacheReadTok = max(0, record.cacheRead ?? 0)
+            let cacheWrite5m = max(0, record.cacheWrite ?? 0)
+            let cacheWrite1h = max(0, record.cacheWrite1h ?? 0)
+            let totalCacheWrite = cacheWrite5m + cacheWrite1h
+            let reasoningTok = max(0, record.reasoning ?? 0)
+
+            let isError = (record.status ?? 200) >= 400
+                || !(record.err?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                || (record.rejected == true)
+
+            let priceSpec = pricing.price(forModel: rawModel, provider: provider)
+            let costUSD = priceSpec?.costUSD(
+                input: inTok,
+                output: outTok,
+                cacheRead: cacheReadTok,
+                cacheWrite: cacheWrite5m,
+                cacheWrite1h: cacheWrite1h,
+                reasoning: reasoningTok
+            ) ?? 0.0
+            let cacheSavingsUSD = priceSpec?.cacheSavingsUSD(
+                input: inTok,
+                cacheRead: cacheReadTok,
+                cacheWrite: cacheWrite5m,
+                cacheWrite1h: cacheWrite1h
+            ) ?? 0.0
+            let totalTokens = inTok + max(outTok, reasoningTok) + cacheReadTok + totalCacheWrite
+            let isPriced = (priceSpec != nil) || (isError && totalTokens == 0)
+
+            let tsEpoch = timestamp.timeIntervalSince1970
+            let hourEpoch = Int64(floor(tsEpoch / 3600.0)) * 3600
+
+            let hourlyKey = HourlyUsageDeltaKey(
+                hourEpoch: hourEpoch,
+                provider: provider,
+                accountLabel: accountLabel,
+                agent: agent,
+                model: canonicalModel
+            )
+            var hVal = hourlyDeltas[hourlyKey] ?? HourlyUsageDeltaValue()
+            hVal.calls += 1
+            if isError { hVal.errorCalls += 1 }
+            hVal.inputTokens += inTok
+            hVal.outputTokens += outTok
+            hVal.cacheReadTokens += cacheReadTok
+            hVal.cacheWriteTokens += totalCacheWrite
+            hVal.reasoningTokens += reasoningTok
+            hVal.costUSD += costUSD
+            hVal.cacheSavingsUSD += cacheSavingsUSD
+            if isPriced { hVal.pricedCalls += 1 }
+            if let ms = record.ms, ms >= 0 {
+                hVal.latencyMsSum += Int64(ms)
+                hVal.latencyCount += 1
+            }
+            if let ttft = record.ttftMs, ttft >= 0 {
+                hVal.ttftMsSum += Int64(ttft)
+                hVal.ttftCount += 1
+            }
+            hourlyDeltas[hourlyKey] = hVal
+
+            if let sessionID = nonEmpty(record.session) ?? nonEmpty(record.nativeSession) {
+                let dayStart = calendar.startOfDay(for: timestamp)
+                let dayEpoch = Int64(dayStart.timeIntervalSince1970)
+                let sessionKey = SessionDailyDeltaKey(dayEpoch: dayEpoch, sessionID: sessionID)
+                var sVal = sessionDeltas[sessionKey] ?? SessionDailyDeltaValue(
+                    agent: agent,
+                    provider: provider,
+                    primaryModel: canonicalModel,
+                    startedAt: tsEpoch,
+                    lastActivityAt: tsEpoch
+                )
+                sVal.startedAt = min(sVal.startedAt, tsEpoch)
+                sVal.lastActivityAt = max(sVal.lastActivityAt, tsEpoch)
+                sVal.calls += 1
+                if isError { sVal.errorCalls += 1 }
+                sVal.inputTokens += inTok
+                sVal.outputTokens += outTok
+                sVal.cacheReadTokens += cacheReadTok
+                sVal.cacheWriteTokens += totalCacheWrite
+                sVal.reasoningTokens += reasoningTok
+                sVal.costUSD += costUSD
+                sVal.cacheSavingsUSD += cacheSavingsUSD
+                if isPriced { sVal.pricedCalls += 1 }
+
+                let prevTop = sessionTopModelCost[sessionKey]
+                if prevTop == nil || costUSD >= prevTop!.cost {
+                    sessionTopModelCost[sessionKey] = (canonicalModel, costUSD)
+                    sVal.primaryModel = canonicalModel
+                    sVal.provider = provider
+                    sVal.agent = agent
+                }
+                sessionDeltas[sessionKey] = sVal
+            }
+        }
+
+        let archiveCursor = IngestCursor(
+            sourcePath: sourcePath,
+            inode: inode,
+            byteOffset: fileSize,
+            fileSize: fileSize,
+            ingestedRecords: fileLines,
+            updatedAt: clock.now()
+        )
+        try await store.applyUsageBatch(
+            hourlyDeltas: hourlyDeltas,
+            sessionDeltas: sessionDeltas,
+            cursor: archiveCursor,
+            resetUsageTables: needsTableReset
+        )
+        needsTableReset = false
+        return fileLines
     }
 
     private func nonEmpty(_ raw: String?) -> String? {

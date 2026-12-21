@@ -23,7 +23,19 @@ private final class MutableServerClock: ClockProviding, @unchecked Sendable {
     }
 }
 
-private actor StubRemoteDataProvider: RemoteAPIDataProvider {
+actor StubRemoteDataProvider: RemoteAPIDataProvider {
+    var ledgerLimit: Int?
+    var ledgerPeriod: LedgerPeriod?
+    var ledgerFilter: LedgerStatusFilter?
+    var ledgerQuery: String?
+    var quotaDays: Int?
+    var recapYear: Int?
+    var contextDate: String?
+    var routingLimit: Int?
+    var routingAfterID: Int64?
+    var routingAfterSeq: Int64?
+    var routingWait = false
+    var routingDate: String?
     var refreshCallCount = 0
     let now: Date
 
@@ -115,6 +127,39 @@ private actor StubRemoteDataProvider: RemoteAPIDataProvider {
             personaTagline: "超高缓存命中",
             fxRateCNY: 6.7
         )
+    }
+
+    func ledgerResponse(period: LedgerPeriod, agent: String?, model: String?, provider: String?,
+                        statusFilter: LedgerStatusFilter, query: String?, limit: Int) async -> RemoteLedgerResponse {
+        ledgerPeriod = period; ledgerFilter = statusFilter; ledgerQuery = query; ledgerLimit = limit
+        return RemoteLedgerResponse(generatedAt: now, period: period, kpis: LedgerKPIs(totalCalls: 0, errorCalls: 0, errorRate: 0,
+            avgTTFTMs: nil, avgTokensPerSecond: nil, totalTokens: 0, totalCostUSD: 0, cacheHitRate: nil, cacheSavingsUSD: 0,
+            servedMismatchCount: 0, fastCalls: 0), filters: LedgerFilterOptions(agents: [], models: [], providers: []),
+            rows: [], totalMatched: 0, fxRateCNY: nil)
+    }
+    func quotaHistoryResponse(days: Int) async -> RemoteQuotaHistoryResponse {
+        quotaDays = days
+        return RemoteQuotaHistoryResponse(generatedAt: now, days: days, series: [])
+    }
+    func recapResponse(year: Int?) async -> RemoteRecapResponse {
+        recapYear = year
+        return RemoteRecapResponse(generatedAt: now, year: year ?? 2026, availableYears: [], fromDate: nil, toDate: nil,
+            totalCalls: 0, totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+            reasoningTokens: 0, costUSD: 0, cacheSavingsUSD: 0, activeDays: 0, busiestDay: nil, topModels: [],
+            topAgents: [], topProviders: [], fxRateCNY: nil)
+    }
+    func contextOverviewResponse(date: String?) async -> RemoteContextOverviewResponse {
+        contextDate = date
+        return RemoteContextOverviewResponse(generatedAt: now, date: date ?? "2026-12-19", totalSamples: 0, agents: [])
+    }
+    func iconResponse(name: String) async -> (data: Data, contentType: String)? {
+        name == "custom.ico" ? (Data([0, 0, 1, 0]), "image/x-icon") : nil
+    }
+    func routingResponse(date: String?, limit: Int, afterID: Int64?, afterSeq: Int64?, wait: Bool) async -> RemoteRoutingResponse {
+        routingAfterSeq = afterSeq; routingWait = wait
+        routingDate = date; routingLimit = limit; routingAfterID = afterID
+        return RemoteRoutingResponse(generatedAt: now, selectedDate: date ?? "2026-12-19", isToday: true, availableDates: [],
+            latestID: 0, stats: RoutingStageStats(totalCount: 0, reroutedCount: 0, errorCount: 0), routes: [], fxRateCNY: nil)
     }
 
     func triggerManualRefresh() async -> RemoteOverviewResponse {

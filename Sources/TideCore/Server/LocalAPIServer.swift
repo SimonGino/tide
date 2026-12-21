@@ -227,6 +227,12 @@ public protocol RemoteAPIDataProvider: Sendable {
     func analyticsResponse(range: AnalyticsRange, sessionLimit: Int) async -> RemoteAnalyticsResponse
     func heatmapResponse(days: Int) async -> RemoteHeatmapResponse
     func billResponse(dateKey: String?, periodKind: BillPeriodKind) async -> RemoteBillResponse
+    func ledgerResponse(period: LedgerPeriod, agent: String?, model: String?, provider: String?, statusFilter: LedgerStatusFilter, query: String?, limit: Int) async -> RemoteLedgerResponse
+    func quotaHistoryResponse(days: Int) async -> RemoteQuotaHistoryResponse
+    func recapResponse(year: Int?) async -> RemoteRecapResponse
+    func contextOverviewResponse(date: String?) async -> RemoteContextOverviewResponse
+    func routingResponse(date: String?, limit: Int, afterID: Int64?, afterSeq: Int64?, wait: Bool) async -> RemoteRoutingResponse
+    func iconResponse(name: String) async -> (data: Data, contentType: String)?
     func triggerManualRefresh() async -> RemoteOverviewResponse
 }
 
@@ -310,12 +316,61 @@ public actor LocalAPIRouter {
             }
             let days: Int
             if let rawDays = request.queryItems["days"], let parsed = Int(rawDays) {
-                days = min(max(parsed, 7), 365)
+                days = min(max(parsed, 7), 371)
             } else {
                 days = 90
             }
             let payload = await provider.heatmapResponse(days: days)
             return .json(payload)
+
+        case "/api/v1/ledger", "/api/v1/quota-history", "/api/v1/recap", "/api/v1/context", "/api/v1/routing", "/api/v1/icon":
+            guard request.method == "GET" else {
+                return .error(statusCode: 405, code: "method_not_allowed", message: "Use GET for this endpoint.")
+            }
+            let q = request.queryItems
+            let invalid = LocalHTTPResponse.error(statusCode: 400, code: "invalid_query", message: "Invalid query parameter.")
+            switch request.path {
+            case "/api/v1/icon":
+                guard let name = q["name"], let file = MagpieIconReader.filename(name) else { return invalid }
+                guard let icon = await provider.iconResponse(name: file) else {
+                    return .error(statusCode: 404, code: "not_found", message: "Icon not found.")
+                }
+                return LocalHTTPResponse(statusCode: 200, headers: [
+                    "Content-Type": icon.contentType, "Cache-Control": "private, max-age=86400",
+                    "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox"
+                ], body: icon.data)
+            case "/api/v1/ledger":
+                guard let period = LedgerPeriod(rawValue: q["period"] ?? "today"),
+                      let filter = LedgerStatusFilter(rawValue: q["filter"] ?? "all"),
+                      let limit = Int(q["limit"] ?? "100") else { return invalid }
+                return .json(await provider.ledgerResponse(
+                    period: period, agent: q["agent"], model: q["model"], provider: q["provider"],
+                    statusFilter: filter, query: q["q"], limit: min(max(limit, 1), 300)
+                ))
+            case "/api/v1/quota-history":
+                guard let days = Int(q["days"] ?? "7") else { return invalid }
+                return .json(await provider.quotaHistoryResponse(days: min(max(days, 1), 90)))
+            case "/api/v1/recap":
+                let year = q["year"].flatMap(Int.init)
+                if q["year"] != nil && !(1000...9999).contains(year ?? 0) { return invalid }
+                return .json(await provider.recapResponse(year: year))
+            default:
+                let date = q["date"]
+                if let date, !MagpieLog.validDay(date) { return invalid }
+                if request.path == "/api/v1/context" {
+                    return .json(await provider.contextOverviewResponse(date: date))
+                }
+                let afterID = q["afterId"].flatMap(Int64.init)
+                let afterSeq = q["afterSeq"].flatMap(Int64.init)
+                let wait = q["wait"]?.lowercased() ?? "0"
+                guard let limit = Int(q["limit"] ?? "80"), q["afterId"] == nil || (afterID ?? -1) >= 0,
+                      q["afterSeq"] == nil || (afterSeq ?? -1) >= 0,
+                      ["0", "1", "true", "false"].contains(wait) else { return invalid }
+                return .json(await provider.routingResponse(
+                    date: date, limit: min(max(limit, 1), 250), afterID: afterID,
+                    afterSeq: afterSeq, wait: wait == "1" || wait == "true"
+                ))
+            }
 
         case "/api/v1/bill":
             guard request.method == "GET" else {

@@ -35,7 +35,25 @@ final class TideIOSStore {
             }
         }
     }
+    var strictAccountMasking: Bool {
+        didSet { UserDefaults.standard.set(strictAccountMasking, forKey: Keys.strictAccountMasking) }
+    }
+    var dailyBudgetUSD: Double {
+        didSet { UserDefaults.standard.set(dailyBudgetUSD, forKey: Keys.dailyBudgetUSD) }
+    }
 
+    private(set) var isDemoMode = false
+    private var modeGeneration = 0
+    enum Section { case analytics, ledger, quotaHistory, recap, context, routing }
+    private var requests: [Section: UUID] = [:]
+    private(set) var sectionErrors: [Section: String] = [:]
+    private(set) var routingRetryAfterDate: Date?
+    var isLoadingAnalytics: Bool { requests[.analytics] != nil || isLoading }
+    var isLoadingLedger: Bool { requests[.ledger] != nil }
+    var isLoadingQuotaHistory: Bool { requests[.quotaHistory] != nil }
+    var isLoadingRecap: Bool { requests[.recap] != nil }
+    var isLoadingContext: Bool { requests[.context] != nil }
+    var isLoadingRouting: Bool { requests[.routing] != nil }
     var selectedRange: AnalyticsRange = .day7
     var overview: RemoteOverviewResponse?
     var analyticsByRange: [AnalyticsRange: RemoteAnalyticsResponse] = [:]
@@ -49,6 +67,17 @@ final class TideIOSStore {
     var connectionTestMessage: String?
     var isPresentingBillSheet = false
 
+    // Stage 2 read-only observability state
+    var ledgerPeriod: LedgerPeriod = .day7
+    var ledgerFilter: LedgerStatusFilter = .all
+    var ledger: RemoteLedgerResponse?
+    var quotaHistoryByDays: [Int: RemoteQuotaHistoryResponse] = [:]
+    var recapByYear: [Int: RemoteRecapResponse] = [:]
+    var contextOverview: RemoteContextOverviewResponse?
+    var routing: RemoteRoutingResponse?
+    var selectedRoutingDate: String? = nil
+    var isRoutingPulseActive: Bool = false
+
     private var notifiedResetDates: [String: Date?] = [:]
 
     private enum Keys {
@@ -58,6 +87,8 @@ final class TideIOSStore {
         static let lowThreshold = "tide.ios.lowThreshold"
         static let localNotifications = "tide.ios.localNotifications"
         static let lastSyncedAt = "tide.ios.lastSyncedAt"
+        static let strictAccountMasking = "tide.ios.strictAccountMasking"
+        static let dailyBudgetUSD = "tide.ios.dailyBudgetUSD"
     }
 
     init() {
@@ -74,13 +105,86 @@ final class TideIOSStore {
         let savedThreshold = defaults.double(forKey: Keys.lowThreshold)
         self.lowThresholdPercent = savedThreshold > 0 ? savedThreshold : 15.0
         self.localNotificationsEnabled = defaults.bool(forKey: Keys.localNotifications)
+        self.strictAccountMasking = defaults.bool(forKey: Keys.strictAccountMasking)
+        let savedBudget = defaults.double(forKey: Keys.dailyBudgetUSD)
+        self.dailyBudgetUSD = savedBudget > 0 ? savedBudget : 25.0
         if let ts = defaults.object(forKey: Keys.lastSyncedAt) as? Double {
             self.lastSyncedAt = Date(timeIntervalSince1970: ts)
         }
 
-        loadDiskCache()
+        let launchDemo = ProcessInfo.processInfo.arguments.contains("--demo")
+            || ProcessInfo.processInfo.environment["TIDE_DEMO"] == "1"
+        self.isDemoMode = launchDemo
+
+        if !launchDemo { loadDiskCache() }
         // Migrate any existing pairing into the shared App+Widget Keychain group on launch.
         syncSharedPairingToWidget()
+        if launchDemo {
+            loadDemoFixtures()
+        }
+    }
+
+    // MARK: - Demo Mode (Read-Only Prototype Data)
+
+    func enableDemoMode() {
+        resetInMemoryState()
+        isDemoMode = true
+        loadDemoFixtures()
+    }
+
+    func exitDemoMode() {
+        resetInMemoryState()
+        isDemoMode = false
+        if isConfigured {
+            let gen = modeGeneration
+            Task {
+                guard gen == modeGeneration else { return }
+                await refreshAll()
+            }
+        }
+    }
+
+    private func resetInMemoryState() {
+        modeGeneration += 1
+        requests.removeAll()
+        sectionErrors.removeAll()
+        routingRetryAfterDate = nil
+        isLoading = false
+        isTriggeringRemoteRefresh = false
+        isRoutingPulseActive = false
+        isPresentingBillSheet = false
+        lastSyncedAt = nil
+        connectionTestMessage = nil
+        overview = nil
+        analyticsByRange.removeAll()
+        heatmap = nil
+        billCache.removeAll()
+        ledger = nil
+        contextOverview = nil
+        routing = nil
+        quotaHistoryByDays.removeAll()
+        recapByYear.removeAll()
+        selectedRoutingDate = nil
+        isOffline = false
+        errorMessage = nil
+    }
+
+    private func loadDemoFixtures() {
+        let now = Date()
+        overview = TideIOSDemoFixtures.overview(now: now)
+        analyticsByRange = TideIOSDemoFixtures.analyticsByRange(now: now)
+        heatmap = TideIOSDemoFixtures.heatmap(now: now)
+        ledger = TideIOSDemoFixtures.ledger(period: ledgerPeriod, filter: ledgerFilter, now: now)
+        quotaHistoryByDays[7] = TideIOSDemoFixtures.quotaHistory(days: 7, now: now)
+        quotaHistoryByDays[30] = TideIOSDemoFixtures.quotaHistory(days: 30, now: now)
+        contextOverview = TideIOSDemoFixtures.contextOverview(now: now)
+        routing = TideIOSDemoFixtures.routing(date: selectedRoutingDate, now: now)
+        let recap = TideIOSDemoFixtures.recap(year: 2026, now: now)
+        recapByYear[recap.year] = recap
+        billCache.removeAll()
+        lastSyncedAt = now
+        isOffline = false
+        errorMessage = nil
     }
 
     private func syncSharedPairingToWidget() {
@@ -123,12 +227,17 @@ final class TideIOSStore {
     }
 
     func refreshAll() async {
+        let gen = modeGeneration
+        if isDemoMode {
+            loadDemoFixtures()
+            return
+        }
         guard isConfigured else {
             errorMessage = TideAPIError.missingConfiguration.localizedDescription
             return
         }
         isLoading = true
-        defer { isLoading = false }
+        defer { if gen == modeGeneration { isLoading = false } }
 
         let client = TideAPIClient(config: pairingConfig)
         let range = selectedRange
@@ -136,9 +245,11 @@ final class TideIOSStore {
         do {
             async let overviewTask = client.fetchOverview()
             async let analyticsTask = client.fetchAnalytics(range: range, sessionLimit: 10)
-            async let heatmapTask = try? client.fetchHeatmap(days: 90)
+            async let heatmapTask = try? client.fetchHeatmap(days: 371)
             let (freshOverview, freshAnalytics) = try await (overviewTask, analyticsTask)
             let freshHeatmap = await heatmapTask
+            guard gen == modeGeneration, !Task.isCancelled else { return }
+            sectionErrors[.analytics] = nil
 
             overview = freshOverview
             analyticsByRange[range] = freshAnalytics
@@ -154,47 +265,55 @@ final class TideIOSStore {
             saveDiskCache(overview: freshOverview, analytics: freshAnalytics, heatmap: freshHeatmap ?? heatmap, range: range)
             evaluateFallbackLocalNotifications(snapshots: freshOverview.snapshots)
             WidgetCenter.shared.reloadAllTimelines()
-        } catch let apiError as TideAPIError {
-            isOffline = apiError.isConnectionFailure
-            errorMessage = apiError.localizedDescription
+        } catch is CancellationError {
+            return
         } catch {
-            isOffline = true
-            errorMessage = error.localizedDescription
+            guard gen == modeGeneration, !Task.isCancelled else { return }
+            sectionErrors[.analytics] = error.localizedDescription
+            reportFailure(error)
         }
     }
 
-    func refreshAnalytics(for range: AnalyticsRange) async {
-        selectedRange = range
-        guard isConfigured else { return }
+    private func reportFailure(_ error: Error) {
+        isOffline = (error as? TideAPIError)?.isConnectionFailure ?? true
+        errorMessage = error.localizedDescription
+    }
 
-        let client = TideAPIClient(config: pairingConfig)
-        do {
-            let fresh = try await client.fetchAnalytics(range: range, sessionLimit: 10)
+    func refreshAnalytics(for range: AnalyticsRange) async {
+        let gen = modeGeneration
+        selectedRange = range
+        if isDemoMode {
+            let now = Date()
+            analyticsByRange[range] = TideIOSDemoFixtures.analytics(range: range, now: now)
+            heatmap = TideIOSDemoFixtures.heatmap(now: now)
+            return
+        }
+        await fetchSection(.analytics, generation: gen) { client in
+            async let analytics = client.fetchAnalytics(range: range, sessionLimit: 10)
+            async let heatmap = try? client.fetchHeatmap(days: 371)
+            return try await (analytics, heatmap)
+        } apply: { fresh, freshHeatmap in
             analyticsByRange[range] = fresh
-            isOffline = false
-            errorMessage = nil
-            let freshHeatmap = try? await client.fetchHeatmap(days: 90)
-            if let freshHeatmap {
-                heatmap = freshHeatmap
-            }
-            saveDiskCache(overview: overview, analytics: fresh, heatmap: freshHeatmap ?? heatmap, range: range)
-        } catch let apiError as TideAPIError {
-            isOffline = apiError.isConnectionFailure
-            errorMessage = apiError.localizedDescription
-        } catch {
-            isOffline = true
-            errorMessage = error.localizedDescription
+            if let freshHeatmap { heatmap = freshHeatmap }
+            saveDiskCache(overview: overview, analytics: fresh, heatmap: heatmap, range: range)
         }
     }
 
     func triggerRemoteMacRefresh() async {
-        guard isConfigured else { return }
+        let gen = modeGeneration
+        guard isDemoMode || isConfigured else { return }
         isTriggeringRemoteRefresh = true
-        defer { isTriggeringRemoteRefresh = false }
-
-        let client = TideAPIClient(config: pairingConfig)
+        defer { if gen == modeGeneration { isTriggeringRemoteRefresh = false } }
         do {
+            if isDemoMode {
+                try await Task.sleep(for: .milliseconds(450))
+                guard gen == modeGeneration, !Task.isCancelled else { return }
+                loadDemoFixtures()
+                return
+            }
+            let client = TideAPIClient(config: pairingConfig)
             let freshOverview = try await client.triggerRefresh()
+            guard gen == modeGeneration, !Task.isCancelled else { return }
             overview = freshOverview
             lastSyncedAt = Date()
             UserDefaults.standard.set(lastSyncedAt?.timeIntervalSince1970, forKey: Keys.lastSyncedAt)
@@ -203,25 +322,18 @@ final class TideIOSStore {
             billCache.removeAll()
             saveDiskCache(overview: freshOverview, analytics: analyticsByRange[selectedRange], heatmap: heatmap, range: selectedRange)
             evaluateFallbackLocalNotifications(snapshots: freshOverview.snapshots)
-            // Also refresh active analytics & heatmap silently
-            if let freshAnalytics = try? await client.fetchAnalytics(range: selectedRange, sessionLimit: 10) {
-                analyticsByRange[selectedRange] = freshAnalytics
-                let freshHeatmap = try? await client.fetchHeatmap(days: 90)
-                if let freshHeatmap {
-                    heatmap = freshHeatmap
-                }
-                saveDiskCache(overview: freshOverview, analytics: freshAnalytics, heatmap: freshHeatmap ?? heatmap, range: selectedRange)
-            }
-        } catch let apiError as TideAPIError {
-            isOffline = apiError.isConnectionFailure
-            errorMessage = apiError.localizedDescription
+            await refreshAnalytics(for: selectedRange)
+        } catch is CancellationError {
+            return
         } catch {
-            isOffline = true
-            errorMessage = error.localizedDescription
+            guard gen == modeGeneration, !Task.isCancelled else { return }
+            reportFailure(error)
         }
     }
 
     func testConnection() async {
+        let gen = modeGeneration
+        guard !isDemoMode else { return }
         guard isConfigured else {
             connectionTestMessage = "请先填写 Mac 地址与配对 Token。"
             return
@@ -230,20 +342,24 @@ final class TideIOSStore {
         let client = TideAPIClient(config: pairingConfig)
         do {
             let health = try await client.fetchHealth()
+            guard gen == modeGeneration, !Task.isCancelled else { return }
             let magpieNote = health.magpieAvailable
                 ? "Magpie 已接入（\(health.magpieIngestedRecords) 条）"
                 : "未检测到 Magpie"
             connectionTestMessage = "已连上 \(health.hostName)（v\(health.serverVersion)）· \(magpieNote)"
             isOffline = false
             errorMessage = nil
-        } catch let apiError as TideAPIError {
-            connectionTestMessage = apiError.localizedDescription
+        } catch is CancellationError {
+            return
         } catch {
+            guard gen == modeGeneration, !Task.isCancelled else { return }
             connectionTestMessage = error.localizedDescription
         }
     }
 
     func fetchBill(dateKey: String?, period: BillPeriodKind) async -> RemoteBillResponse? {
+        let gen = modeGeneration
+        if isDemoMode { return TideIOSDemoFixtures.demoBill(dateKey: dateKey, period: period) }
         let cacheKey = "\(period.rawValue)|\(dateKey ?? "today")"
         guard isConfigured else {
             return billCache[cacheKey]
@@ -251,27 +367,200 @@ final class TideIOSStore {
         let client = TideAPIClient(config: pairingConfig)
         do {
             let fresh = try await client.fetchBill(dateKey: dateKey, period: period)
+            guard gen == modeGeneration, !Task.isCancelled else { return nil }
             billCache[cacheKey] = fresh
             isOffline = false
             errorMessage = nil
             return fresh
-        } catch let apiError as TideAPIError {
-            isOffline = apiError.isConnectionFailure
-            errorMessage = apiError.localizedDescription
-            return billCache[cacheKey]
+        } catch is CancellationError {
+            return nil
         } catch {
-            isOffline = true
-            errorMessage = error.localizedDescription
+            guard gen == modeGeneration, !Task.isCancelled else { return nil }
+            reportFailure(error)
             return billCache[cacheKey]
         }
     }
 
+    // A newer request (e.g. a filter change) owns the loading flag and is the only one
+    // allowed to publish a response or an error. Mode changes invalidate every section.
+    private func fetchSection<Value: Sendable>(
+        _ section: Section, generation gen: Int,
+        fetch: (TideAPIClient) async throws -> Value, apply: (Value) -> Void
+    ) async {
+        guard gen == modeGeneration, !Task.isCancelled, isConfigured, !isDemoMode else { return }
+        let request = UUID()
+        requests[section] = request
+        defer {
+            if gen == modeGeneration, requests[section] == request { requests[section] = nil }
+        }
+        do {
+            let fresh = try await fetch(TideAPIClient(config: pairingConfig))
+            guard gen == modeGeneration, requests[section] == request, !Task.isCancelled else { return }
+            apply(fresh)
+            sectionErrors[section] = nil
+            isOffline = false
+            errorMessage = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard gen == modeGeneration, requests[section] == request, !Task.isCancelled else { return }
+            if section == .routing, case TideAPIError.rateLimited(let seconds) = error {
+                routingRetryAfterDate = Date().addingTimeInterval(Double(max(1, seconds ?? 2)))
+            }
+            sectionErrors[section] = error.localizedDescription
+            reportFailure(error)
+        }
+    }
+
+    // MARK: - Stage 2 Read-Only Observability
+
+    func refreshLedger() async {
+        let gen = modeGeneration
+        if isDemoMode {
+            ledger = TideIOSDemoFixtures.ledger(period: ledgerPeriod, filter: ledgerFilter, now: Date())
+            return
+        }
+        await fetchSection(.ledger, generation: gen) { client in
+            try await client.fetchLedger(period: ledgerPeriod, statusFilter: ledgerFilter, limit: 120)
+        } apply: { ledger = $0 }
+    }
+
+    func refreshQuotaHistory(days: Int) async {
+        let gen = modeGeneration
+        if isDemoMode {
+            quotaHistoryByDays[days] = TideIOSDemoFixtures.quotaHistory(days: days, now: Date())
+            return
+        }
+        await fetchSection(.quotaHistory, generation: gen) { client in
+            try await client.fetchQuotaHistory(days: days)
+        } apply: { quotaHistoryByDays[days] = $0 }
+    }
+
+    func refreshRecap(year: Int? = nil) async {
+        let gen = modeGeneration
+        if isDemoMode {
+            let fresh = TideIOSDemoFixtures.recap(year: year ?? 2026, now: Date())
+            recapByYear[fresh.year] = fresh
+            return
+        }
+        await fetchSection(.recap, generation: gen) { client in
+            try await client.fetchRecap(year: year)
+        } apply: { recapByYear[$0.year] = $0 }
+    }
+
+    func refreshContextOverview(date: String? = nil) async {
+        let gen = modeGeneration
+        if isDemoMode {
+            contextOverview = TideIOSDemoFixtures.contextOverview(date: date, now: Date())
+            return
+        }
+        await fetchSection(.context, generation: gen) { client in
+            try await client.fetchContextOverview(date: date)
+        } apply: { contextOverview = $0 }
+    }
+
+    func refreshRouting(date: String? = nil, incremental: Bool = false, wait: Bool = false) async {
+        let gen = modeGeneration
+        if isDemoMode {
+            if incremental, routing?.selectedDate == TideIOSDemoFixtures.dateKey(for: Date()) { return }
+            routing = TideIOSDemoFixtures.routing(date: date, now: Date())
+            return
+        }
+        if let deadline = routingRetryAfterDate, deadline > Date() { return }
+        let previous = routing
+        let sameSelection = date.map { $0 == previous?.selectedDate } ?? (previous?.isToday == true)
+        let isTrace = previous?.liveSource == "trace"
+        let afterSeq: Int64? = (incremental && sameSelection && isTrace) ? previous?.traceSeq : nil
+        let afterID: Int64? = (incremental && sameSelection && !isTrace) ? previous?.latestID : nil
+        // Only issue a blocking long-poll once we already have a trace sequence cursor.
+        let useWait = wait && date == nil && afterSeq != nil
+        await fetchSection(.routing, generation: gen) { client in
+            try await client.fetchRouting(date: date, limit: 80, afterID: afterID, afterSeq: afterSeq, wait: useWait)
+        } apply: { fresh in
+            routingRetryAfterDate = nil
+            if incremental, let previous, sameSelection, afterSeq != nil || afterID != nil {
+                routing = fresh.mergingIncrement(from: previous, limit: 160)
+            } else {
+                routing = fresh
+            }
+        }
+    }
+
+    /// Demo-only helper: spawns an in-flight route, optionally fails over at 1.1s (429 → speedbear),
+    /// and completes to 200 OK at 3.2s so the live topology is felt end-to-end.
+    func simulateDemoRoute(failover: Bool) async {
+        guard isDemoMode else { return }
+        let gen = modeGeneration
+        let startedAt = Date()
+        let todayKey = TideIOSDemoFixtures.dateKey(for: startedAt)
+        if selectedRoutingDate != nil { selectedRoutingDate = nil }
+        var base = routing ?? TideIOSDemoFixtures.routing(date: nil, now: startedAt)
+        if base.selectedDate != todayKey || !base.isToday {
+            base = TideIOSDemoFixtures.routing(date: nil, now: startedAt)
+        }
+        let nextID = max(base.latestID, base.routes.map(\.id).max() ?? 0) + 1
+
+        let pending = TideIOSDemoFixtures.synthesizedRoute(
+            id: nextID, failover: failover, now: startedAt, phase: .pending
+        )
+        routing = Self.demoUpserting(base: base, route: pending, now: startedAt)
+        isRoutingPulseActive = true
+
+        if failover {
+            try? await Task.sleep(for: .milliseconds(1100))
+            guard gen == modeGeneration, !Task.isCancelled else { return }
+            let moved = TideIOSDemoFixtures.synthesizedRoute(
+                id: nextID, failover: true, now: startedAt, phase: .failover
+            )
+            if let current = routing {
+                routing = Self.demoUpserting(base: current, route: moved, now: Date())
+            }
+            let remaining = 3.2 - Date().timeIntervalSince(startedAt)
+            if remaining > 0 {
+                try? await Task.sleep(for: .milliseconds(Int(remaining * 1000)))
+            }
+        } else {
+            let remaining = 3.2 - Date().timeIntervalSince(startedAt)
+            if remaining > 0 {
+                try? await Task.sleep(for: .milliseconds(Int(remaining * 1000)))
+            }
+        }
+        guard gen == modeGeneration, !Task.isCancelled else { return }
+        let done = TideIOSDemoFixtures.synthesizedRoute(
+            id: nextID, failover: failover, now: startedAt, phase: .done
+        )
+        if let current = routing {
+            routing = Self.demoUpserting(base: current, route: done, now: Date())
+        }
+        isRoutingPulseActive = false
+    }
+
+    private static func demoUpserting(base: RemoteRoutingResponse, route: RoutingRecord, now: Date) -> RemoteRoutingResponse {
+        var merged = base.routes.filter { $0.id != route.id }
+        merged.append(route)
+        merged.sort(by: RoutingRecord.liveOrder)
+        let stats = RoutingStageStats(
+            totalCount: merged.count,
+            reroutedCount: merged.filter(\.isRerouted).count,
+            errorCount: merged.filter(\.isError).count
+        )
+        return RemoteRoutingResponse(
+            generatedAt: now,
+            selectedDate: base.selectedDate,
+            isToday: base.isToday,
+            availableDates: base.availableDates,
+            latestID: max(base.latestID, route.id),
+            stats: stats,
+            routes: Array(merged.prefix(160)),
+            fxRateCNY: base.fxRateCNY,
+            liveSource: base.liveSource,
+            traceSeq: base.traceSeq,
+            gatewayAddress: base.gatewayAddress
+        )
+    }
+
     func clearCache() {
-        overview = nil
-        analyticsByRange.removeAll()
-        heatmap = nil
-        billCache.removeAll()
-        lastSyncedAt = nil
+        resetInMemoryState()
         UserDefaults.standard.removeObject(forKey: Keys.lastSyncedAt)
         if let dir = cacheDirectoryURL() {
             try? FileManager.default.removeItem(at: dir)

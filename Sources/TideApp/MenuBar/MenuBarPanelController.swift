@@ -255,6 +255,7 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         // Hide any background settings/about windows before activating so clicking the menu bar icon
         // does not pull unrelated windows in front of the user's current workspace.
         onBeforeOpenPopover()
+        appState.refreshPopoverObservability()
         // Activate first so Liquid Glass / vibrancy resolves its active appearance for LSUIElement apps.
         NSApp.activate(ignoringOtherApps: true)
 
@@ -348,7 +349,22 @@ private struct PopoverRootView: View {
             },
             onOpenSettings: onOpenSettings,
             onQuit: onQuit,
-            onNaturalHeightChange: onHeightChange
+            onNaturalHeightChange: onHeightChange,
+            popoverTab: appState.popoverTab,
+            onSelectTab: { appState.popoverTab = $0 },
+            onPollRoutingIncremental: { await appState.refreshPopoverRoutingIncremental() },
+            routing: appState.recentRouting,
+            todayOverview: appState.todayOverviewSummary,
+            todayTopModels: appState.todayTopModels,
+            todayMismatchCount: appState.todayMismatchCount,
+            todayReroutedCount: appState.todayReroutedCount,
+            dailyBudgetUSD: appState.popoverDailyBudgetUSD,
+            isDemoMode: appState.isDemoMode
         )
+        .onChange(of: appState.popoverTab) { _, newTab in
+            if newTab != .quotas {
+                appState.refreshPopoverObservability()
+            }
+        }
     }
 }

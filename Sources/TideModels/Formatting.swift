@@ -4,7 +4,7 @@ public enum QuotaFormatter {
     /// Formats a remaining percentage for tabular display (e.g. `9%`, `100%`).
     public static func percentString(_ percent: Double) -> String {
         guard percent.isFinite else { return "--" }
-        let rounded = Int(percent.rounded())
+        let rounded = Int(min(100, max(0, percent)).rounded())
         return "\(rounded)%"
     }
 

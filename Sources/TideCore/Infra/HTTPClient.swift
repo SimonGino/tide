@@ -12,19 +12,22 @@ public struct HTTPRequest: Sendable {
     public let headers: [String: String]
     public let body: Data?
     public let timeout: TimeInterval
+    public let allowsRedirects: Bool
 
     public init(
         method: HTTPMethod = .get,
         url: URL,
         headers: [String: String] = [:],
         body: Data? = nil,
-        timeout: TimeInterval = 8.0
+        timeout: TimeInterval = 8.0,
+        allowsRedirects: Bool = true
     ) {
         self.method = method
         self.url = url
         self.headers = headers
         self.body = body
         self.timeout = timeout
+        self.allowsRedirects = allowsRedirects
     }
 }
 
@@ -266,6 +269,15 @@ public enum ProxyConfiguration {
     }
 }
 
+private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 public struct URLSessionHTTPClient: HTTPClient {
     private let session: URLSession
 
@@ -286,7 +298,9 @@ public struct URLSessionHTTPClient: HTTPClient {
             urlRequest.setValue(v, forHTTPHeaderField: k)
         }
 
-        let (data, response) = try await session.data(for: urlRequest)
+        let (data, response) = try await session.data(
+            for: urlRequest, delegate: request.allowsRedirects ? nil : RejectRedirects()
+        )
         guard let http = response as? HTTPURLResponse else {
             throw ProviderFailure(.invalidResponse, "Non-HTTP response received.")
         }

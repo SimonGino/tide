@@ -2,6 +2,9 @@ import SwiftUI
 import TideModels
 
 enum TideIOSStyle {
+    /// Calm oceanic slate-teal accent (#5E8B97) shared across routing stage, privacy toggles and calm highlights.
+    static let tideAccent = Color(red: 0.369, green: 0.545, blue: 0.592)
+
     static func providerColor(_ provider: ProviderID) -> Color {
         switch provider {
         case .claude:

@@ -31,6 +31,16 @@
 		AA1000240000000000000001 /* TideWidgetConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000120000000000000001 /* TideWidgetConfiguration.swift */; };
 		AA1000250000000000000001 /* TideQuotaWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000130000000000000001 /* TideQuotaWidgets.swift */; };
 		AA1000260000000000000001 /* TideModels in Frameworks */ = {isa = PBXBuildFile; productRef = AA8000020000000000000001 /* TideModels */; };
+		AA1000300000000000000001 /* TideIOSDemoFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000300000000000000001 /* TideIOSDemoFixtures.swift */; };
+		AA1000310000000000000001 /* UsageLedgerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000310000000000000001 /* UsageLedgerView.swift */; };
+		AA1000320000000000000001 /* UsageContextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000320000000000000001 /* UsageContextView.swift */; };
+		AA1000330000000000000001 /* QuotaHistorySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000330000000000000001 /* QuotaHistorySheet.swift */; };
+		AA1000340000000000000001 /* UsageRecapSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000340000000000000001 /* UsageRecapSheet.swift */; };
+		AA1000350000000000000001 /* RoutingStageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000350000000000000001 /* RoutingStageView.swift */; };
+		AA1000360000000000000001 /* RoutingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000360000000000000001 /* RoutingView.swift */; };
+		AA1000370000000000000001 /* RouteDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000370000000000000001 /* RouteDetailSheet.swift */; };
+		AA1000380000000000000001 /* TideColorBrandIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000380000000000000001 /* TideColorBrandIcon.swift */; };
+		AA1000390000000000000001 /* MagpieHubLogoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000390000000000000001 /* MagpieHubLogoView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -81,6 +91,16 @@
 		AA2000140000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA2000200000000000000001 /* TideIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TideIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA2000210000000000000001 /* TideWidgetsExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TideWidgetsExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA2000300000000000000001 /* TideIOSDemoFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideIOSDemoFixtures.swift; sourceTree = "<group>"; };
+		AA2000310000000000000001 /* UsageLedgerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageLedgerView.swift; sourceTree = "<group>"; };
+		AA2000320000000000000001 /* UsageContextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageContextView.swift; sourceTree = "<group>"; };
+		AA2000330000000000000001 /* QuotaHistorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaHistorySheet.swift; sourceTree = "<group>"; };
+		AA2000340000000000000001 /* UsageRecapSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageRecapSheet.swift; sourceTree = "<group>"; };
+		AA2000350000000000000001 /* RoutingStageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutingStageView.swift; sourceTree = "<group>"; };
+		AA2000360000000000000001 /* RoutingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutingView.swift; sourceTree = "<group>"; };
+		AA2000370000000000000001 /* RouteDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteDetailSheet.swift; sourceTree = "<group>"; };
+		AA2000380000000000000001 /* TideColorBrandIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideColorBrandIcon.swift; sourceTree = "<group>"; };
+		AA2000390000000000000001 /* MagpieHubLogoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MagpieHubLogoView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -129,6 +149,7 @@
 				AA2000030000000000000001 /* TideIOSApp.swift */,
 				AA2000040000000000000001 /* TideIOSStore.swift */,
 				AA2000050000000000000001 /* ContentView.swift */,
+				AA2000300000000000000001 /* TideIOSDemoFixtures.swift */,
 				AA3000030000000000000001 /* Views */,
 				AA2000090000000000000001 /* Assets.xcassets */,
 				AA2000100000000000000001 /* Info.plist */,
@@ -147,6 +168,15 @@
 				AA2000190000000000000001 /* DailyBillSheet.swift */,
 				AA2000230000000000000001 /* ReceiptBrandIcon.swift */,
 				AA2000220000000000000001 /* ScreenshotShareOverlay.swift */,
+				AA2000310000000000000001 /* UsageLedgerView.swift */,
+				AA2000320000000000000001 /* UsageContextView.swift */,
+				AA2000330000000000000001 /* QuotaHistorySheet.swift */,
+				AA2000340000000000000001 /* UsageRecapSheet.swift */,
+				AA2000350000000000000001 /* RoutingStageView.swift */,
+				AA2000360000000000000001 /* RoutingView.swift */,
+				AA2000370000000000000001 /* RouteDetailSheet.swift */,
+				AA2000380000000000000001 /* TideColorBrandIcon.swift */,
+				AA2000390000000000000001 /* MagpieHubLogoView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -294,6 +324,16 @@
 				AA1000140000000000000001 /* DailyBillSheet.swift in Sources */,
 				AA1000160000000000000001 /* ReceiptBrandIcon.swift in Sources */,
 				AA1000150000000000000001 /* ScreenshotShareOverlay.swift in Sources */,
+				AA1000300000000000000001 /* TideIOSDemoFixtures.swift in Sources */,
+				AA1000310000000000000001 /* UsageLedgerView.swift in Sources */,
+				AA1000320000000000000001 /* UsageContextView.swift in Sources */,
+				AA1000330000000000000001 /* QuotaHistorySheet.swift in Sources */,
+				AA1000340000000000000001 /* UsageRecapSheet.swift in Sources */,
+				AA1000350000000000000001 /* RoutingStageView.swift in Sources */,
+				AA1000360000000000000001 /* RoutingView.swift in Sources */,
+				AA1000370000000000000001 /* RouteDetailSheet.swift in Sources */,
+				AA1000380000000000000001 /* TideColorBrandIcon.swift in Sources */,
+				AA1000390000000000000001 /* MagpieHubLogoView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

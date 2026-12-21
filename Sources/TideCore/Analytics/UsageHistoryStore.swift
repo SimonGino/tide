@@ -122,6 +122,14 @@ public struct HourlyUsageRow: Equatable, Sendable {
     public let ttftCount: Int
 }
 
+public struct QuotaSnapshotPoint: Equatable, Sendable {
+    public let seriesID: String
+    public let provider: String
+    public let accountLabel: String
+    public let windowLabel: String
+    public let point: QuotaPointRow
+}
+
 public struct QuotaPointRow: Equatable, Sendable {
     public let recordedAt: Date
     public let remainingPercent: Double
@@ -492,6 +500,20 @@ public actor UsageHistoryStore {
 
     // MARK: - Queries
 
+    public func fetchAvailableYears(calendar: Calendar = .current) -> [Int] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        let sql = "SELECT DISTINCT hour_epoch FROM hourly_usage WHERE calls > 0;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var years = Set<Int>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let date = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0))
+            years.insert(calendar.component(.year, from: date))
+        }
+        return years.sorted(by: >)
+    }
+
     public func fetchHourlyRows(from startEpoch: Int64, to endEpoch: Int64) -> [HourlyUsageRow] {
         guard let db else { return [] }
         let sql = """
@@ -679,6 +701,35 @@ public actor UsageHistoryStore {
             try? Self.execSQL(db: db, sql: "ROLLBACK;")
             throw error
         }
+    }
+
+    public func fetchAllQuotaPoints(since: Date) -> [QuotaSnapshotPoint] {
+        guard let db else { return [] }
+        let sql = """
+        SELECT account_id, provider, alias, window_id, window_label, recorded_at, remaining_percent, resets_at
+        FROM quota_snapshots WHERE recorded_at >= ? ORDER BY recorded_at ASC;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, since.timeIntervalSince1970)
+        var rows: [QuotaSnapshotPoint] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let provider = columnText(stmt, index: 1)
+            let key = columnText(stmt, index: 0) + "|" + columnText(stmt, index: 3)
+            rows.append(QuotaSnapshotPoint(
+                seriesID: AccountLabelSanitizer.sanitize(provider: provider, rawAccount: key), provider: provider,
+                accountLabel: AccountPrivacyMasker.maskEmailOrAccount(columnText(stmt, index: 2)) ?? "默认",
+                windowLabel: MagpieLog.display(columnText(stmt, index: 4)) ?? "默认",
+                point: QuotaPointRow(
+                    recordedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5)),
+                    remainingPercent: sqlite3_column_double(stmt, 6),
+                    resetsAt: sqlite3_column_type(stmt, 7) == SQLITE_NULL ? nil
+                        : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7))
+                )
+            ))
+        }
+        return rows
     }
 
     public func quotaPoints(accountID: UUID, windowID: String, since: Date) -> [QuotaPointRow] {
