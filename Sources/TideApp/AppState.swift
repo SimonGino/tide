@@ -921,7 +921,7 @@ final class TideAppState {
         if remoteService == nil, let historyStore {
             remoteService = TideRemoteService(
                 store: historyStore,
-                serverVersion: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.1",
+                serverVersion: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.0",
                 fetchCurrentSnapshots: { [weak self] in
                     await MainActor.run { self?.snapshots ?? [] }
                 },

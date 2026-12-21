@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 CONFIG="${1:-release}"
-VERSION="${2:-${TIDE_VERSION:-0.1.1}}"
+VERSION="${2:-${TIDE_VERSION:-0.2.0}}"
 VERSION="${VERSION#v}"
 swift build -c "$CONFIG"
 

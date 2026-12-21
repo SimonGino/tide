@@ -10,7 +10,7 @@ struct AboutView: View {
     private var versionLabel: String {
         let info = Bundle.main.infoDictionary
         let shortVersion = (info?["CFBundleShortVersionString"] as? String)
-            .flatMap { $0.isEmpty ? nil : $0 } ?? "0.1.1"
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "0.2.0"
         let buildNumber = (info?["CFBundleVersion"] as? String)
             .flatMap { $0.isEmpty ? nil : $0 }
 
