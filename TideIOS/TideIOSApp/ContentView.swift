@@ -8,11 +8,24 @@ struct ContentView: View {
     @State private var capturedScreenshot: UIImage?
     @State private var quickBillRequest: BillPresentationRequest?
 
-    private enum AppTab: Hashable {
+    private enum AppTab: String, Hashable {
         case overview
         case analytics
         case routing
         case settings
+
+        static var initial: AppTab {
+            if let raw = ProcessInfo.processInfo.environment["TIDE_INITIAL_TAB"]?.lowercased(),
+               let tab = AppTab(rawValue: raw) {
+                return tab
+            }
+            return .overview
+        }
+    }
+
+    init(store: TideIOSStore) {
+        self.store = store
+        self._selectedTab = State(initialValue: AppTab.initial)
     }
 
     var body: some View {

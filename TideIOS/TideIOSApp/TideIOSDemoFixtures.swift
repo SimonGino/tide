@@ -928,17 +928,150 @@ enum TideIOSDemoFixtures {
         )
     }
 
-    private static func promptSummary(promptTokens: Int, window: Int, turns: Int) -> RoutingPromptSummary {
-        RoutingPromptSummary(
-            window: window,
-            tokens: promptTokens,
-            turns: turns,
-            parts: [
-                ContextPartShare(id: "system", kind: "system", tokens: Int(Double(promptTokens) * 0.11), share: 0.11),
-                ContextPartShare(id: "tools", kind: "tools", tokens: Int(Double(promptTokens) * 0.28), share: 0.28),
-                ContextPartShare(id: "history", kind: "history", tokens: Int(Double(promptTokens) * 0.61), share: 0.61)
+    /// Rich 7-part Magpie prompt summary (system / tools / skills / memory / files / results / chat)
+    /// with believable items tailored per agent & folder, so Demo Mode showcases the treemap,
+    /// 400-cell grid, contents breakdown and session sparkline immediately.
+    private static func promptSummary(
+        promptTokens: Int, window: Int, turns: Int,
+        agent: String = "Claude Code", folder: String = "tide", counted: Bool = true
+    ) -> RoutingPromptSummary {
+        typealias Spec = (name: String, tag: String?, weight: Double, count: Int?)
+        let key = agent.lowercased()
+        let shares: [(String, Double)]
+        if key.contains("codex") {
+            shares = [("system", 0.05), ("tools", 0.10), ("skills", 0.02), ("memory", 0.05), ("files", 0.30), ("results", 0.28), ("chat", 0.20)]
+        } else if key == "pi" || key.contains("gemini") {
+            shares = [("system", 0.04), ("tools", 0.08), ("skills", 0.03), ("memory", 0.04), ("files", 0.40), ("results", 0.22), ("chat", 0.19)]
+        } else if key.contains("t3") {
+            shares = [("system", 0.07), ("tools", 0.18), ("skills", 0.05), ("memory", 0.08), ("files", 0.18), ("results", 0.16), ("chat", 0.28)]
+        } else {
+            shares = [("system", 0.06), ("tools", 0.14), ("skills", 0.04), ("memory", 0.07), ("files", 0.24), ("results", 0.21), ("chat", 0.24)]
+        }
+
+        let filesByFolder: [String: [Spec]] = [
+            "tide": [
+                ("TideIOS/TideIOSApp/Views/RoutingStageView.swift", "read", 0.24, nil),
+                ("TideIOS/TideIOSApp/Views/RoutingView.swift", "read", 0.16, nil),
+                ("Sources/TideModels/RoutingAndLedgerModels.swift", "read", 0.15, nil),
+                ("TideIOS/TideIOSApp/TideIOSDemoFixtures.swift", "read", 0.13, nil),
+                ("Sources/TideCore/Analytics/MagpieRoutingReader.swift", "read", 0.10, nil),
+                ("TideIOS/TideIOSApp/Views/RouteDetailSheet.swift", "read", 0.07, nil),
+                ("TideIOS/TideIOSApp/Views/MagpieHubLogoView.swift", "read", 0.03, nil),
+                ("TideIOS/TideIOSApp/Views/TideColorBrandIcon.swift", "read", 0.03, nil),
+                ("TideIOS/TideIOSApp/Views/UsageContextView.swift", "read", 0.025, nil),
+                ("TideIOS/TideIOSApp/Views/SettingsView.swift", "read", 0.02, nil),
+                ("TideIOS/TideIOSApp/Views/OverviewView.swift", "read", 0.025, nil)
+            ],
+            "superbear": [
+                ("apps/desktop/src/main/updater.ts", "read", 0.26, nil),
+                ("apps/desktop/src/renderer/memory/MemoryPage.tsx", "read", 0.20, nil),
+                ("packages/core/src/routing/longpoll.ts", "read", 0.16, nil),
+                ("docs/adr/0012-local-memory.md", "read", 0.12, nil),
+                ("apps/desktop/mygo.json", "read", 0.04, nil),
+                ("packages/core/src/routing/trace.ts", "read", 0.10, nil),
+                ("packages/core/src/routing/jsonl.ts", "read", 0.07, nil),
+                ("packages/core/src/routing/index.ts", "read", 0.05, nil)
+            ],
+            "network-hub": [
+                ("clients/mihomo/mihomo-sukka-template.yaml", "read", 0.34, nil),
+                ("clients/surge/template.conf", "read", 0.24, nil),
+                ("docs/10-对外分享-DMIT节点.md", "read", 0.14, nil),
+                ("scripts/sync-surge.sh", "read", 0.10, nil),
+                ("Makefile", "read", 0.06, nil),
+                ("image", "image", 0.12, nil)
             ]
-        )
+        ]
+        let isCodex = key.contains("codex")
+        let specs: [String: [Spec]] = [
+            "system": [
+                ("prompt", nil, 0.70, nil),
+                ("harness", nil, 0.15, nil),
+                ("environment", nil, 0.12, nil),
+                ("billing", nil, 0.03, nil)
+            ],
+            "tools": isCodex ? [
+                ("shell", nil, 0.30, nil),
+                ("apply_patch", nil, 0.26, nil),
+                ("mcp__magpie__context7__query-docs", "mcp", 0.18, nil),
+                ("mcp__t3-code__delegate_task", "mcp", 0.14, nil),
+                ("update_plan", nil, 0.12, nil)
+            ] : [
+                ("Bash", nil, 0.18, nil),
+                ("Edit", nil, 0.14, nil),
+                ("Read", nil, 0.12, nil),
+                ("mcp__magpie__brave-search__brave_web_search", "mcp", 0.12, nil),
+                ("mcp__magpie__context7__query-docs", "mcp", 0.10, nil),
+                ("mcp__t3-code__delegate_task", "mcp", 0.10, nil),
+                ("Grep", nil, 0.08, nil),
+                ("Agent", nil, 0.07, nil),
+                ("WebFetch", nil, 0.05, nil),
+                ("TodoWrite", nil, 0.04, nil)
+            ],
+            "skills": [
+                ("skills", "skills", 0.46, nil),
+                ("model-routing", "skills", 0.22, nil),
+                ("code-review", "skills", 0.18, nil),
+                ("diagnosing-bugs", "skills", 0.14, nil)
+            ],
+            "memory": [
+                ("~/.claude/CLAUDE.md", "user", 0.38, nil),
+                ("\(folder)/AGENTS.md", "project", 0.30, nil),
+                ("reminders", "reminder", 0.20, nil),
+                ("memory/MEMORY.md", "memory", 0.12, nil)
+            ],
+            "files": filesByFolder[folder] ?? filesByFolder["tide"]!,
+            "results": isCodex ? [
+                ("shell", "shell", 0.52, 9),
+                ("apply_patch", "result", 0.22, 4),
+                ("mcp__magpie__context7__query-docs", "mcp", 0.26, 2)
+            ] : [
+                ("Bash", "shell", 0.40, 7),
+                ("Grep", "result", 0.18, 5),
+                ("mcp__magpie__brave-search__brave_web_search", "mcp", 0.16, 2),
+                ("Agent", "result", 0.14, 1),
+                ("WebFetch", "result", 0.12, 2)
+            ]
+        ]
+
+        func items(kind: String, total: Int) -> [ContextPromptItem] {
+            if kind == "chat" {
+                let recent = max(1, min(turns, 4))
+                var list: [Spec] = []
+                for offset in 0..<recent {
+                    let turn = turns - offset
+                    list.append(("\(turn)", "turn", offset == 0 ? 0.34 : 0.18 - Double(offset) * 0.02, nil))
+                }
+                if turns > recent {
+                    list.append(("\(turns - recent)", "turns", 0.22, turns - recent))
+                }
+                return distribute(kind: kind, specs: list, total: total)
+            }
+            return distribute(kind: kind, specs: specs[kind] ?? [], total: total)
+        }
+
+        func distribute(kind: String, specs: [Spec], total: Int) -> [ContextPromptItem] {
+            let weightSum = max(0.0001, specs.reduce(0) { $0 + $1.weight })
+            var remaining = total
+            return specs.enumerated().map { index, spec in
+                let tokens = index == specs.count - 1
+                    ? max(0, remaining)
+                    : Int(Double(total) * spec.weight / weightSum)
+                remaining -= tokens
+                return ContextPromptItem(id: "\(kind)-\(index)", name: spec.name, tag: spec.tag, tokens: tokens, count: spec.count)
+            }
+        }
+
+        var remaining = promptTokens
+        let parts: [ContextPartShare] = shares.enumerated().map { index, entry in
+            let tokens = index == shares.count - 1 ? max(0, remaining) : Int(Double(promptTokens) * entry.1)
+            remaining -= tokens
+            return ContextPartShare(
+                id: entry.0, kind: entry.0, tokens: tokens,
+                share: Double(tokens) / Double(max(1, promptTokens)),
+                items: items(kind: entry.0, total: tokens)
+            )
+        }
+        return RoutingPromptSummary(window: window, tokens: promptTokens, turns: turns, parts: parts, counted: counted, held: false)
     }
 
     private static func todayRoutes(now: Date) -> [RoutingRecord] {
@@ -963,7 +1096,7 @@ enum TideIOSDemoFixtures {
                 affinity: RoutingAffinityInfo(mode: "session", turn: 6, within: true, last: maskedAccounts[0], kept: true, why: "同会话缓存命中", cacheRead: 86_400, cacheWrite: 1_200),
                 candidates: claudeCandidates,
                 attempts: [RoutingAttempt(id: "a-1006-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: "claude-opus-5-5", effort: "high", startedAt: now.addingTimeInterval(-480), done: true, status: 200, durationMs: 2480, ttftMs: 760, firstTextMs: 820, firstReasoningMs: 520, flowMs: 1720, error: nil)],
-                prompt: promptSummary(promptTokens: 118_400, window: 200_000, turns: 6),
+                prompt: promptSummary(promptTokens: 118_400, window: 200_000, turns: 6, agent: "Claude Code", folder: "tide"),
                 masked: RoutingMaskedSummary(count: 4, distinctCount: 3, kinds: ["email": 2, "phone": 1, "token": 1]),
                 done: true, status: 200, durationMs: 2480, ttftMs: 760, flowMs: 1720,
                 inputTokens: 10_400, outputTokens: 2_180, cacheReadTokens: 86_400, cacheWriteTokens: 1_200, reasoningTokens: 640,
@@ -978,7 +1111,7 @@ enum TideIOSDemoFixtures {
                 affinity: RoutingAffinityInfo(mode: "session", turn: 5, within: true, last: maskedAccounts[0], kept: true, why: "5h 额度紧张，降级轻量模型", cacheRead: 64_200, cacheWrite: 1_600),
                 candidates: claudeCandidates,
                 attempts: [RoutingAttempt(id: "a-1005-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: "claude-sonnet-5-5", effort: "high", startedAt: now.addingTimeInterval(-1320), done: true, status: 200, durationMs: 1860, ttftMs: 540, firstTextMs: 610, firstReasoningMs: nil, flowMs: 1320, error: nil)],
-                prompt: promptSummary(promptTokens: 92_100, window: 200_000, turns: 5),
+                prompt: promptSummary(promptTokens: 92_100, window: 200_000, turns: 5, agent: "Claude Code", folder: "tide"),
                 masked: RoutingMaskedSummary(count: 2, distinctCount: 2, kinds: ["email": 2]),
                 done: true, status: 200, durationMs: 1860, ttftMs: 540, flowMs: 1320,
                 inputTokens: 8_200, outputTokens: 1_640, cacheReadTokens: 64_200, cacheWriteTokens: 1_600, reasoningTokens: 320,
@@ -993,7 +1126,7 @@ enum TideIOSDemoFixtures {
                 affinity: RoutingAffinityInfo(mode: "session", turn: 3, within: true, last: maskedAccounts[3], kept: true, why: "同会话缓存命中", cacheRead: 48_900, cacheWrite: 900),
                 candidates: codexCandidates,
                 attempts: [RoutingAttempt(id: "a-1004-1", candidateID: "c-codex-main", model: "gpt-6.3-astra", servedModel: "gpt-6.3-astra", effort: "medium", startedAt: now.addingTimeInterval(-3300), done: true, status: 200, durationMs: 1620, ttftMs: 430, firstTextMs: 470, firstReasoningMs: 310, flowMs: 1190, error: nil)],
-                prompt: promptSummary(promptTokens: 96_800, window: 272_000, turns: 3),
+                prompt: promptSummary(promptTokens: 96_800, window: 272_000, turns: 3, agent: "Codex", folder: "superbear"),
                 masked: RoutingMaskedSummary(count: 1, distinctCount: 1, kinds: ["email": 1]),
                 done: true, status: 200, durationMs: 1620, ttftMs: 430, flowMs: 1190,
                 inputTokens: 6_900, outputTokens: 1_920, cacheReadTokens: 48_900, cacheWriteTokens: 900, reasoningTokens: 480,
@@ -1008,7 +1141,7 @@ enum TideIOSDemoFixtures {
                 affinity: nil,
                 candidates: agyCandidates,
                 attempts: [RoutingAttempt(id: "a-1003-1", candidateID: "c-agy", model: "gemini-4-neon", servedModel: "gemini-4-neon", effort: "medium", startedAt: now.addingTimeInterval(-7200), done: true, status: 200, durationMs: 2140, ttftMs: 680, firstTextMs: 740, firstReasoningMs: 410, flowMs: 1460, error: nil)],
-                prompt: promptSummary(promptTokens: 186_000, window: 1_000_000, turns: 2),
+                prompt: promptSummary(promptTokens: 186_000, window: 1_000_000, turns: 2, agent: "pi", folder: "network-hub"),
                 masked: RoutingMaskedSummary(count: 0, distinctCount: 0, kinds: [:]),
                 done: true, status: 200, durationMs: 2140, ttftMs: 680, flowMs: 1460,
                 inputTokens: 9_600, outputTokens: 2_400, cacheReadTokens: 54_000, cacheWriteTokens: 600, reasoningTokens: 520,
@@ -1026,7 +1159,7 @@ enum TideIOSDemoFixtures {
                     RoutingAttempt(id: "a-1002-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: nil, effort: "high", startedAt: now.addingTimeInterval(-14400), done: true, status: 429, durationMs: 240, ttftMs: nil, firstTextMs: nil, firstReasoningMs: nil, flowMs: nil, error: "rate_limit_error"),
                     RoutingAttempt(id: "a-1002-2", candidateID: "c-claude-alt", model: "claude-opus-5-5", servedModel: nil, effort: "high", startedAt: now.addingTimeInterval(-14390), done: true, status: 500, durationMs: 610, ttftMs: nil, firstTextMs: nil, firstReasoningMs: nil, flowMs: nil, error: "upstream_unavailable")
                 ],
-                prompt: promptSummary(promptTokens: 88_000, window: 200_000, turns: 4),
+                prompt: promptSummary(promptTokens: 88_000, window: 200_000, turns: 4, agent: "Claude Code", folder: "tide"),
                 masked: RoutingMaskedSummary(count: 3, distinctCount: 2, kinds: ["email": 2, "phone": 1]),
                 done: true, status: 500, durationMs: 850, ttftMs: nil, flowMs: nil,
                 inputTokens: 8_800, outputTokens: 0, cacheReadTokens: 38_000, cacheWriteTokens: 0, reasoningTokens: 0,
@@ -1041,7 +1174,7 @@ enum TideIOSDemoFixtures {
                 affinity: RoutingAffinityInfo(mode: "session", turn: 2, within: true, last: maskedAccounts[0], kept: true, why: "同会话缓存命中", cacheRead: 32_400, cacheWrite: 700),
                 candidates: claudeCandidates,
                 attempts: [RoutingAttempt(id: "a-1001-1", candidateID: "c-claude-main", model: "claude-sonnet-5-5", servedModel: "claude-sonnet-5-5", effort: "medium", startedAt: now.addingTimeInterval(-21600), done: true, status: 200, durationMs: 1520, ttftMs: 460, firstTextMs: 500, firstReasoningMs: nil, flowMs: 1060, error: nil)],
-                prompt: promptSummary(promptTokens: 64_000, window: 200_000, turns: 2),
+                prompt: promptSummary(promptTokens: 64_000, window: 200_000, turns: 2, agent: "T3 Code", folder: "tide"),
                 masked: RoutingMaskedSummary(count: 1, distinctCount: 1, kinds: ["email": 1]),
                 done: true, status: 200, durationMs: 1520, ttftMs: 460, flowMs: 1060,
                 inputTokens: 5_200, outputTokens: 1_280, cacheReadTokens: 32_400, cacheWriteTokens: 700, reasoningTokens: 140,
@@ -1070,7 +1203,7 @@ enum TideIOSDemoFixtures {
                 affinity: RoutingAffinityInfo(mode: "session", turn: 4, within: true, last: maskedAccounts[0], kept: true, why: "同会话缓存命中", cacheRead: 72_000, cacheWrite: 1_000),
                 candidates: candidates,
                 attempts: [RoutingAttempt(id: "a-905-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: "claude-opus-5-5", effort: "high", startedAt: base.addingTimeInterval(15 * 3600), done: true, status: 200, durationMs: 2240, ttftMs: 720, firstTextMs: 780, firstReasoningMs: 460, flowMs: 1520, error: nil)],
-                prompt: promptSummary(promptTokens: 102_000, window: 200_000, turns: 4),
+                prompt: promptSummary(promptTokens: 102_000, window: 200_000, turns: 4, agent: "Claude Code", folder: "tide"),
                 masked: RoutingMaskedSummary(count: 2, distinctCount: 2, kinds: ["email": 2]),
                 done: true, status: 200, durationMs: 2240, ttftMs: 720, flowMs: 1520,
                 inputTokens: 9_100, outputTokens: 1_980, cacheReadTokens: 72_000, cacheWriteTokens: 1_000, reasoningTokens: 520,
@@ -1083,7 +1216,7 @@ enum TideIOSDemoFixtures {
                 isModelMismatch: false, effort: "medium", group: group,
                 affinity: nil, candidates: candidates,
                 attempts: [RoutingAttempt(id: "a-904-1", candidateID: "c-claude-main", model: "claude-sonnet-5-5", servedModel: "claude-sonnet-5-5", effort: "medium", startedAt: base.addingTimeInterval(11 * 3600), done: true, status: 200, durationMs: 1380, ttftMs: 420, firstTextMs: 460, firstReasoningMs: nil, flowMs: 960, error: nil)],
-                prompt: promptSummary(promptTokens: 58_000, window: 200_000, turns: 2),
+                prompt: promptSummary(promptTokens: 58_000, window: 200_000, turns: 2, agent: "T3 Code", folder: "superbear"),
                 masked: RoutingMaskedSummary(count: 1, distinctCount: 1, kinds: ["email": 1]),
                 done: true, status: 200, durationMs: 1380, ttftMs: 420, flowMs: 960,
                 inputTokens: 4_800, outputTokens: 1_120, cacheReadTokens: 28_000, cacheWriteTokens: 400, reasoningTokens: 120,
@@ -1099,7 +1232,7 @@ enum TideIOSDemoFixtures {
                     RoutingAttempt(id: "a-903-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: nil, effort: "medium", startedAt: base.addingTimeInterval(9 * 3600), done: true, status: 429, durationMs: 210, ttftMs: nil, firstTextMs: nil, firstReasoningMs: nil, flowMs: nil, error: "rate_limit_error"),
                     RoutingAttempt(id: "a-903-2", candidateID: "c-claude-alt", model: "claude-opus-5-5", servedModel: "claude-opus-5-5", effort: "medium", startedAt: base.addingTimeInterval(9 * 3600 + 12), done: true, status: 200, durationMs: 1960, ttftMs: 610, firstTextMs: 660, firstReasoningMs: 380, flowMs: 1350, error: nil)
                 ],
-                prompt: promptSummary(promptTokens: 76_000, window: 200_000, turns: 3),
+                prompt: promptSummary(promptTokens: 76_000, window: 200_000, turns: 3, agent: "pi", folder: "network-hub"),
                 masked: RoutingMaskedSummary(count: 2, distinctCount: 1, kinds: ["email": 2]),
                 done: true, status: 200, durationMs: 2170, ttftMs: 610, flowMs: 1350,
                 inputTokens: 7_200, outputTokens: 1_640, cacheReadTokens: 44_000, cacheWriteTokens: 600, reasoningTokens: 380,
@@ -1199,7 +1332,7 @@ enum TideIOSDemoFixtures {
             affinity: RoutingAffinityInfo(mode: "session", turn: failover ? 7 : 8, within: true, last: movedTo == "speedbear" ? "speedbear" : maskedAccounts[0], kept: true, why: failover ? "主账号限流，切换备用请求通道" : "同会话缓存命中", cacheRead: failover ? 21_000 : 92_400, cacheWrite: 1_100),
             candidates: candidates,
             attempts: attempts,
-            prompt: promptSummary(promptTokens: 124_000, window: 200_000, turns: failover ? 7 : 8),
+            prompt: promptSummary(promptTokens: 124_000, window: 200_000, turns: failover ? 7 : 8, agent: "Claude Code", folder: "tide"),
             masked: RoutingMaskedSummary(count: failover ? 3 : 2, distinctCount: 2, kinds: ["email": 2, "phone": 1]),
             done: isDone,
             status: isDone ? 200 : nil,

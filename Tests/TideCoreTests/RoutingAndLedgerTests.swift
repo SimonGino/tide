@@ -261,6 +261,72 @@ struct RoutingAndLedgerTests {
         #expect(invalidDate.selectedDate == "2026-12-19")
     }
 
+    @Test("Routing prompts preserve all seven Magpie parts and merge the largest items per kind")
+    func routingPromptItems() throws {
+        let kinds = ["system", "tools", "skills", "memory", "files", "results", "chat"]
+        var parts: [LogObject] = kinds.map { ["kind": $0, "tokens": 100, "items": [["name": $0, "tokens": 100]]] }
+        let tools: [LogObject] = (1...18).map { ["name": "tool-\($0)", "tokens": $0, "tag": "mcp", "n": 3] }
+        parts.append(["kind": "TOOLS", "tokens": 171, "items": tools])
+        let line: LogObject = [
+            "id": Int64(12), "time": "2026-12-19T12:00:00Z",
+            "prompt": ["window": 128000, "turns": 6, "counted": true, "held": false, "parts": parts] as LogObject
+        ]
+        let prompt = try #require(MagpieRoutingReader.parseRecord(line, pricing: .init())?.prompt)
+        #expect(prompt.window == 128000 && prompt.tokens == 871 && prompt.turns == 6)
+        #expect(prompt.counted == true && prompt.held == false)
+        #expect(prompt.parts.map(\.kind) == kinds.sorted())
+        #expect(prompt.parts.allSatisfy { $0.items.first?.name == $0.kind })
+        let merged = try #require(prompt.parts.first { $0.kind == "tools" })
+        #expect(merged.tokens == 271 && merged.share == 271.0 / 871)
+        #expect(merged.items.map(\.tokens) == [100] + Array((4...18).reversed()))
+        let tool = try #require(merged.items.dropFirst().first)
+        #expect(tool == ContextPromptItem(id: "tools-18-tool-18", name: "tool-18", tag: "mcp", tokens: 18, count: 3))
+        let encoded = try JSONEncoder().encode(prompt)
+        #expect(try JSONDecoder().decode(RoutingPromptSummary.self, from: encoded) == prompt)
+    }
+
+    @Test("Prompt item names and IDs stay inside the route privacy boundary")
+    func routingPromptItemPrivacy() throws {
+        let raw = #"""
+        {"id":13,"time":"2026-12-19T12:00:00Z","order":[{"accountId":"private-id","who":"privateAlias"}],
+         "masked":{"key":"private-key"},"prompt":{"parts":[{"kind":"files","tokens":150,"items":[
+          {"name":"/Users/alice/secret/App.swift","tokens":30,"tag":"read","n":1},
+          {"name":"/Users/alice/main.swift","tokens":29,"tag":"hidden-tag"},
+          {"name":"C:\\Users\\alice\\Notes.txt","tokens":28}, {"name":"~/docs/src/File.swift","tokens":27},
+          {"name":"alice@example.com","tokens":9}, {"name":"privateAlias report","tokens":8},
+          {"name":"sk-hidden","tokens":7}, {"name":"acct_hidden","tokens":6}, {"name":"Bearer hidden","tokens":5},
+          {"name":"ghp_hidden","tokens":4}, {"name":"github_pat_hidden","tokens":3}, {"name":"~/src/eyJhidden","tokens":2},
+          {"name":"/private-id/src/drop.swift","tokens":10}, {"name":"private-key entry","tokens":10},
+          {"name":"hidden-tool"}, {"name":"hidden-zero","tokens":0}, {"name":"hidden-flag","tokens":true},
+          {"name":"hidden-fraction","tokens":1.5}, {"name":" ","tokens":1}, {"name":"/Users/alice","tokens":1}
+         ]}]}}
+        """#
+        let line = try #require(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? LogObject)
+        let prompt = try #require(MagpieRoutingReader.parseRecord(line, pricing: .init())?.prompt)
+        let items = try #require(prompt.parts.first?.items)
+        #expect(items.count == 12)
+        #expect(items.prefix(4).map(\.name) == ["secret/App.swift", "main.swift", "Notes.txt", "src/File.swift"])
+        #expect(items.first?.tag == "read" && items.first?.count == nil)
+        #expect(items.dropFirst().allSatisfy { $0.tag == nil })
+        #expect(items.dropFirst(4).allSatisfy { $0.name.contains("***") })
+        let json = String(decoding: try JSONEncoder().encode(prompt), as: UTF8.self)
+        for secret in ["Users", "alice", "example.com", "private", "hidden", "drop.swift"] {
+            #expect(!json.contains(secret))
+        }
+    }
+
+    @Test("Legacy routing summaries and standalone context shares decode without item metadata")
+    func legacyPromptDecoding() throws {
+        let part = #"{"id":"history","kind":"history","tokens":42,"share":1}"#
+        let raw = #"{"window":200000,"tokens":42,"parts":[\#(part)]}"#
+        let decoder = JSONDecoder()
+        let share = try decoder.decode(ContextPartShare.self, from: Data(part.utf8))
+        let prompt = try decoder.decode(RoutingPromptSummary.self, from: Data(raw.utf8))
+        #expect(share.items.isEmpty)
+        #expect(prompt.parts == [share])
+        #expect(prompt.counted == nil && prompt.held == nil && prompt.turns == nil)
+    }
+
     @Test("MagpieRoutingReader builds per-agent context overview with System, Tools, and History")
     func contextOverview() {
         let files = ObservabilityFakeFiles()

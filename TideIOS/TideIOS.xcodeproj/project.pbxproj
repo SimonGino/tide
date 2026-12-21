@@ -41,6 +41,7 @@
 		AA1000370000000000000001 /* RouteDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000370000000000000001 /* RouteDetailSheet.swift */; };
 		AA1000380000000000000001 /* TideColorBrandIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000380000000000000001 /* TideColorBrandIcon.swift */; };
 		AA1000390000000000000001 /* MagpieHubLogoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000390000000000000001 /* MagpieHubLogoView.swift */; };
+		AA1000400000000000000001 /* RoutingContextWindowCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA2000400000000000000001 /* RoutingContextWindowCard.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -101,6 +102,7 @@
 		AA2000370000000000000001 /* RouteDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteDetailSheet.swift; sourceTree = "<group>"; };
 		AA2000380000000000000001 /* TideColorBrandIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TideColorBrandIcon.swift; sourceTree = "<group>"; };
 		AA2000390000000000000001 /* MagpieHubLogoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MagpieHubLogoView.swift; sourceTree = "<group>"; };
+		AA2000400000000000000001 /* RoutingContextWindowCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutingContextWindowCard.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -177,6 +179,7 @@
 				AA2000370000000000000001 /* RouteDetailSheet.swift */,
 				AA2000380000000000000001 /* TideColorBrandIcon.swift */,
 				AA2000390000000000000001 /* MagpieHubLogoView.swift */,
+				AA2000400000000000000001 /* RoutingContextWindowCard.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -334,6 +337,7 @@
 				AA1000370000000000000001 /* RouteDetailSheet.swift in Sources */,
 				AA1000380000000000000001 /* TideColorBrandIcon.swift in Sources */,
 				AA1000390000000000000001 /* MagpieHubLogoView.swift in Sources */,
+				AA1000400000000000000001 /* RoutingContextWindowCard.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

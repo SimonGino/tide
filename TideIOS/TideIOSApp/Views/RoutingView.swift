@@ -24,10 +24,12 @@ struct RoutingView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("tide.ios.routingShowBird") private var showBird = false
+    @AppStorage("tide.ios.routingShowBird") private var showBird = true
     @State private var filter: RoutingListFilter = .all
     @State private var grouping: RoutingGrouping = .request
     @State private var inspectedRoute: RoutingRecord?
+    @State private var selectedRouteID: Int64?
+    @State private var recentActivity = false
 
     private var pollingKey: String {
         "\(isActive)|\(scenePhase == .active)|\(store.selectedRoutingDate ?? "live")|\(store.isDemoMode)|\(store.isConfigured)"
@@ -50,11 +52,43 @@ struct RoutingView: View {
         }
     }
 
-    /// Prefer the first in-flight route (magpie-remote order), otherwise the newest route.
+    /// User-pinned route wins, then the first in-flight route (magpie-remote order),
+    /// otherwise the first filtered route, otherwise the newest route.
     private var stageRoute: RoutingRecord? {
-        response?.routes.first(where: \.isPending)
+        if let selectedRouteID, let pinned = response?.routes.first(where: { $0.id == selectedRouteID }) {
+            return pinned
+        }
+        return response?.routes.first(where: \.isPending)
             ?? filteredRoutes.first
             ?? response?.routes.first
+    }
+
+    private var pinnedRoute: RoutingRecord? {
+        guard let selectedRouteID else { return nil }
+        return response?.routes.first(where: { $0.id == selectedRouteID })
+    }
+
+    /// Animate the stage while a request is in flight, during a demo pulse, for a short
+    /// burst when a new live route arrives, and (in Demo Mode) on today's view so the
+    /// flying magpies are visible immediately. Never animates historical dates.
+    private var isStageAnimating: Bool {
+        guard !reduceMotion, isActive, scenePhase == .active else { return false }
+        let isTodayView = isLiveMode || response?.isToday == true
+        guard isTodayView else { return false }
+        if store.isRoutingPulseActive { return true }
+        if stageRoute?.isPending == true { return true }
+        if store.isDemoMode { return true }
+        if isLiveMode && recentActivity { return true }
+        return false
+    }
+
+    private func sessionSeries(for route: RoutingRecord) -> [RoutingContextSessionPoint] {
+        guard let sessionID = route.sessionID, !sessionID.isEmpty, let routes = response?.routes else { return [] }
+        let points = routes
+            .filter { $0.sessionID == sessionID && ($0.prompt?.tokens ?? 0) > 0 }
+            .sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
+            .map { RoutingContextSessionPoint(id: $0.id, tokens: $0.prompt?.tokens ?? 0, timestamp: $0.timestamp) }
+        return points.count >= 2 ? points : []
     }
 
     private var sourcePillText: String {
@@ -69,13 +103,12 @@ struct RoutingView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 12) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 12) {
                     if store.isDemoMode || isLiveMode {
                         sourceStrip
                     }
-
-                    groupingPicker
 
                     if let response, store.selectedRoutingDate == nil || store.selectedRoutingDate == response.selectedDate {
                         if let error = store.sectionErrors[.routing] {
@@ -84,6 +117,10 @@ struct RoutingView: View {
                                 .foregroundStyle(.orange)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        if pinnedRoute != nil {
+                            pinnedBanner
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
                         if let stageRoute {
                             RoutingStageView(
                                 route: stageRoute,
@@ -91,14 +128,29 @@ struct RoutingView: View {
                                 filter: $filter,
                                 strictAccountMasking: store.strictAccountMasking,
                                 isLive: response.isToday && isLiveMode && !store.isDemoMode,
-                                isPulseActive: store.isRoutingPulseActive,
+                                isPulseActive: isStageAnimating,
                                 routes: response.routes,
                                 liveSource: store.isDemoMode ? nil : response.liveSource,
                                 gatewayAddress: response.gatewayAddress,
                                 showBird: showBird,
                                 pairing: store.pairingConfig
                             )
+                            if stageRoute.prompt != nil {
+                                RoutingContextWindowCard(
+                                    route: stageRoute,
+                                    sessionSeries: sessionSeries(for: stageRoute),
+                                    foldable: true,
+                                    onSelectRoute: { id in
+                                        pinRoute(id)
+                                    }
+                                )
+                                .id("routing-context")
+                                .transition(.opacity)
+                            }
                         }
+
+                        groupingPicker
+                            .id("routing-requests")
 
                         contentList(response)
                     } else if !store.isDemoMode && !store.isConfigured {
@@ -119,6 +171,14 @@ struct RoutingView: View {
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 10)
+                }
+                .onAppear {
+                    if let target = ProcessInfo.processInfo.environment["TIDE_INITIAL_SCROLL"], !target.isEmpty {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            proxy.scrollTo(target, anchor: .top)
+                        }
+                    }
+                }
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("路由")
@@ -147,6 +207,20 @@ struct RoutingView: View {
             .task(id: pollingKey) {
                 await runPollingLoop()
             }
+            .task(id: response?.latestID) {
+                await flashRecentActivity()
+            }
+            .onChange(of: store.selectedRoutingDate) { _, _ in
+                selectedRouteID = nil
+            }
+            .onChange(of: response?.selectedDate) { _, _ in
+                selectedRouteID = nil
+            }
+            .onChange(of: response?.routes.map(\.id)) { _, newIDs in
+                if let pinned = selectedRouteID, !(newIDs?.contains(pinned) ?? false) {
+                    selectedRouteID = nil
+                }
+            }
             .sheet(item: $inspectedRoute) { route in
                 RouteDetailSheet(
                     route: route,
@@ -155,6 +229,73 @@ struct RoutingView: View {
                 )
             }
         }
+    }
+
+    private func pinRoute(_ id: Int64) {
+        if reduceMotion {
+            selectedRouteID = id
+        } else {
+            withAnimation(.snappy(duration: 0.3)) { selectedRouteID = id }
+        }
+    }
+
+    private func clearPin() {
+        if reduceMotion {
+            selectedRouteID = nil
+        } else {
+            withAnimation(.snappy(duration: 0.3)) { selectedRouteID = nil }
+        }
+    }
+
+    /// Briefly animate the stage when a fresh live route arrives, then go idle for battery.
+    private func flashRecentActivity() async {
+        guard !store.isDemoMode, isLiveMode, isActive, scenePhase == .active, !reduceMotion, response?.latestID ?? 0 > 0 else {
+            recentActivity = false
+            return
+        }
+        recentActivity = true
+        do { try await Task.sleep(for: .seconds(4)) } catch {
+            // Do not clear on cancellation — a newer arrival task may already own `recentActivity`.
+            return
+        }
+        if !Task.isCancelled { recentActivity = false }
+    }
+
+    private var pinnedBanner: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "pin.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(RoutingStagePalette.color(for: stageRoute?.agent ?? "claude"))
+            Text("正在查看 #\(pinnedRoute.map { String($0.id) } ?? "--")")
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            if let agent = pinnedRoute?.agent, !agent.isEmpty {
+                Text("· \(agent)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button {
+                clearPin()
+            } label: {
+                Text("回到实时")
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.65)
+        )
     }
 
     // MARK: - True Real-Time Long-Polling Loop
@@ -479,12 +620,33 @@ struct RoutingView: View {
     }
 
     private func routeButton(_ route: RoutingRecord) -> some View {
-        Button {
-            inspectedRoute = route
-        } label: {
-            RoutingRouteRow(route: route, pairing: store.pairingConfig)
+        let isCurrent = stageRoute?.id == route.id
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                if isCurrent {
+                    inspectedRoute = route
+                } else {
+                    pinRoute(route.id)
+                }
+            } label: {
+                RoutingRouteRow(route: route, pairing: store.pairingConfig, isCurrent: isCurrent)
+            }
+            .buttonStyle(RouteCardPressStyle())
+
+            Button {
+                inspectedRoute = route
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
+            .padding(.trailing, 3)
+            .accessibilityLabel("查看路由 #\(String(route.id)) 详情")
         }
-        .buttonStyle(RouteCardPressStyle())
     }
 }
 
@@ -501,6 +663,7 @@ private struct RouteCardPressStyle: ButtonStyle {
 struct RoutingRouteRow: View {
     let route: RoutingRecord
     var pairing: TidePairingConfig? = nil
+    var isCurrent: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var stripePulse = false
@@ -592,6 +755,7 @@ struct RoutingRouteRow: View {
                         .foregroundStyle(statusChip.tint)
                         .lineLimit(1)
                 }
+                .padding(.trailing, 24)
 
                 if let moved = route.movedTo, !moved.isEmpty {
                     HStack(spacing: 5) {
@@ -619,6 +783,14 @@ struct RoutingRouteRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
 
+                    if isCurrent {
+                        Text("正在查看")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(RoutingStagePalette.color(for: route.agent))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(RoutingStagePalette.color(for: route.agent).opacity(0.14), in: Capsule())
+                    }
                     if route.affinity?.kept == true {
                         Text("亲和命中")
                             .font(.system(size: 9, weight: .bold))
@@ -660,7 +832,10 @@ struct RoutingRouteRow: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.65)
+                .strokeBorder(
+                    isCurrent ? RoutingStagePalette.color(for: route.agent).opacity(0.65) : Color(.separator).opacity(0.35),
+                    lineWidth: isCurrent ? 1.2 : 0.65
+                )
         )
         .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }

@@ -480,105 +480,22 @@ struct RouteDetailSheet: View {
         }
     }
 
-    // MARK: - 5. Prompt Context Breakdown
+    // MARK: - 5. Prompt Context Window (shared Magpie chunking card)
 
+    @ViewBuilder
     private var promptContextCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("Prompt 上下文组成", systemImage: "square.stack.3d.up")
-
-            if let prompt = route.prompt {
-                let window = prompt.window ?? 0
-                let tokens = prompt.tokens ?? 0
-                let fill = window > 0 ? min(100, max(0, Double(tokens) / Double(window) * 100)) : 0
-
-                HStack(alignment: .firstTextBaseline) {
-                    Text("窗口填充")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(QuotaFormatter.compactTokenString(tokens)) / \(QuotaFormatter.compactTokenString(window))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Text(QuotaFormatter.percentString(fill))
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(fill >= 80 ? .red : (fill >= 50 ? .orange : TideIOSStyle.tideAccent))
-                        .monospacedDigit()
-                }
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color(.systemGray5))
-                        Capsule()
-                            .fill(fill >= 80 ? Color.red : (fill >= 50 ? Color.orange : TideIOSStyle.tideAccent))
-                            .frame(width: max(4, geo.size.width * fill / 100))
-                    }
-                }
-                .frame(height: 7)
-
-                if let turns = prompt.turns {
-                    Text("约 \(turns) 轮对话")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-
-                if !prompt.parts.isEmpty {
-                    GeometryReader { geo in
-                        HStack(spacing: 1.5) {
-                            ForEach(prompt.parts) { part in
-                                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                    .fill(Self.partColor(part.kind))
-                                    .frame(width: max(2, geo.size.width * max(0, part.share) - 1.5))
-                            }
-                        }
-                        .clipShape(Capsule())
-                    }
-                    .frame(height: 10)
-
-                    HStack(spacing: 10) {
-                        ForEach(prompt.parts) { part in
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(Self.partColor(part.kind))
-                                    .frame(width: 6, height: 6)
-                                Text(Self.partName(part.kind))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text(QuotaFormatter.percentString(part.share * 100))
-                                    .font(.caption2.weight(.semibold))
-                                    .monospacedDigit()
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-            } else {
+        if route.prompt != nil {
+            RoutingContextWindowCard(route: route, sessionSeries: [], foldable: false)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle("上下文窗口", systemImage: "square.stack.3d.up")
                 Text("本次路由未记录 prompt 上下文摘要。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        }
-        .padding(15)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private static func partName(_ kind: String) -> String {
-        switch kind.lowercased() {
-        case "system": return "系统"
-        case "tools", "tool", "mcp": return "工具与 MCP"
-        case "history", "messages", "conversation": return "历史"
-        default: return kind
-        }
-    }
-
-    private static func partColor(_ kind: String) -> Color {
-        switch kind.lowercased() {
-        case "system": return Color(red: 0.56, green: 0.40, blue: 0.92)
-        case "tools", "tool", "mcp": return Color(red: 0.94, green: 0.62, blue: 0.16)
-        case "history", "messages", "conversation": return TideIOSStyle.tideAccent
-        default: return Color(.systemGray)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(15)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 

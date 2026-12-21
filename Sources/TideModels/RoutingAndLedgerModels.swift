@@ -464,17 +464,44 @@ public struct RemoteRecapResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct ContextPromptItem: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let tag: String?
+    public let tokens: Int
+    public let count: Int?
+
+    public init(id: String, name: String, tag: String? = nil, tokens: Int, count: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.tag = tag
+        self.tokens = tokens
+        self.count = count
+    }
+}
+
 public struct ContextPartShare: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public let kind: String
     public let tokens: Int
     public let share: Double
+    public let items: [ContextPromptItem]
 
-    public init(id: String, kind: String, tokens: Int, share: Double) {
+    public init(id: String, kind: String, tokens: Int, share: Double, items: [ContextPromptItem] = []) {
         self.id = id
         self.kind = kind
         self.tokens = tokens
         self.share = share
+        self.items = items
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id), kind: try c.decode(String.self, forKey: .kind),
+            tokens: try c.decode(Int.self, forKey: .tokens), share: try c.decode(Double.self, forKey: .share),
+            items: try c.decodeIfPresent([ContextPromptItem].self, forKey: .items) ?? []
+        )
     }
 }
 
@@ -760,12 +787,31 @@ public struct RoutingPromptSummary: Codable, Equatable, Sendable {
     public let tokens: Int?
     public let turns: Int?
     public let parts: [ContextPartShare]
+    public let counted: Bool?
+    public let held: Bool?
 
-    public init(window: Int?, tokens: Int?, turns: Int?, parts: [ContextPartShare]) {
+    public init(
+        window: Int?, tokens: Int?, turns: Int?, parts: [ContextPartShare],
+        counted: Bool? = nil, held: Bool? = nil
+    ) {
         self.window = window
         self.tokens = tokens
         self.turns = turns
         self.parts = parts
+        self.counted = counted
+        self.held = held
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            window: try c.decodeIfPresent(Int.self, forKey: .window),
+            tokens: try c.decodeIfPresent(Int.self, forKey: .tokens),
+            turns: try c.decodeIfPresent(Int.self, forKey: .turns),
+            parts: try c.decode([ContextPartShare].self, forKey: .parts),
+            counted: try c.decodeIfPresent(Bool.self, forKey: .counted),
+            held: try c.decodeIfPresent(Bool.self, forKey: .held)
+        )
     }
 }
 

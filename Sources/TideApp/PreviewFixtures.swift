@@ -116,11 +116,23 @@ enum PreviewFixtures {
             id: "claude-cli", ref: "claude", name: "Claude CLI", routing: "smart",
             affinity: "session", isAuto: true, members: [accounts[0], accounts[1]]
         )
-        let promptParts = [
-            ContextPartShare(id: "system", kind: "system", tokens: 13_000, share: 0.11),
-            ContextPartShare(id: "tools", kind: "tools", tokens: 33_000, share: 0.28),
-            ContextPartShare(id: "history", kind: "history", tokens: 72_000, share: 0.61)
-        ]
+        func prompt(_ total: Int, turns: Int, window: Int = 200_000) -> RoutingPromptSummary {
+            func part(_ kind: String, _ percent: Int, _ name: String, tag: String? = nil, count: Int? = nil) -> ContextPartShare {
+                let tokens = total * percent / 100
+                let item = ContextPromptItem(id: "\(kind)-0", name: name, tag: tag, tokens: tokens, count: count)
+                return ContextPartShare(id: kind, kind: kind, tokens: tokens, share: Double(percent) / 100, items: [item])
+            }
+            let parts = [
+                part("system", 8, "系统指令"),
+                part("tools", 17, "Xcode", tag: "mcp", count: 21),
+                part("skills", 5, "code-review", tag: "skills"),
+                part("memory", 4, "AGENTS.md", tag: "project"),
+                part("files", 22, "Views/PopoverContentView.swift", tag: "read"),
+                part("results", 14, "swift test", tag: "shell", count: 3),
+                part("chat", 30, "对话轮次", tag: "turns", count: turns)
+            ]
+            return RoutingPromptSummary(window: window, tokens: total, turns: turns, parts: parts, counted: true, held: false)
+        }
         let routes: [RoutingRecord] = [
             RoutingRecord(
                 id: 1006, timestamp: now.addingTimeInterval(-480), agent: "Claude Code", provider: "Claude",
@@ -129,7 +141,7 @@ enum PreviewFixtures {
                 affinity: RoutingAffinityInfo(mode: "session", turn: 6, within: true, last: accounts[0], kept: true, why: "同会话缓存命中", cacheRead: 86_400, cacheWrite: 1_200),
                 candidates: candidates,
                 attempts: [RoutingAttempt(id: "a-1006-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: "claude-opus-5-5", effort: "high", startedAt: now.addingTimeInterval(-480), done: true, status: 200, durationMs: 2480, ttftMs: 760, firstTextMs: 820, firstReasoningMs: 520, flowMs: 1720, error: nil)],
-                prompt: RoutingPromptSummary(window: 200_000, tokens: 118_000, turns: 6, parts: promptParts),
+                prompt: prompt(118_000, turns: 6),
                 masked: RoutingMaskedSummary(count: 4, distinctCount: 3, kinds: ["email": 2, "phone": 1, "token": 1]),
                 done: true, status: 200, durationMs: 2480, ttftMs: 760, flowMs: 1720,
                 inputTokens: 10_400, outputTokens: 2_180, cacheReadTokens: 86_400, cacheWriteTokens: 1_200, reasoningTokens: 640,
@@ -143,7 +155,7 @@ enum PreviewFixtures {
                 affinity: RoutingAffinityInfo(mode: "session", turn: 5, within: true, last: accounts[0], kept: true, why: "5h 额度紧张，降级轻量模型", cacheRead: 64_200, cacheWrite: 1_600),
                 candidates: candidates,
                 attempts: [RoutingAttempt(id: "a-1005-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: "claude-sonnet-5-5", effort: "high", startedAt: now.addingTimeInterval(-1320), done: true, status: 200, durationMs: 1860, ttftMs: 540, firstTextMs: 610, firstReasoningMs: nil, flowMs: 1320, error: nil)],
-                prompt: RoutingPromptSummary(window: 200_000, tokens: 92_000, turns: 5, parts: promptParts),
+                prompt: prompt(92_000, turns: 5),
                 masked: RoutingMaskedSummary(count: 2, distinctCount: 2, kinds: ["email": 2]),
                 done: true, status: 200, durationMs: 1860, ttftMs: 540, flowMs: 1320,
                 inputTokens: 8_200, outputTokens: 1_640, cacheReadTokens: 64_200, cacheWriteTokens: 1_600, reasoningTokens: 320,
@@ -159,7 +171,7 @@ enum PreviewFixtures {
                     RoutingCandidate(id: "c-codex", provider: "Codex", name: "Codex", accountLabel: accounts[3], kind: "subscription", plan: "Pro", model: "gpt-6.3-astra", routing: "primary", usedPercent: 17, usedWindow: "7d", weekLow: false, isFallback: false, renewsAt: now.addingTimeInterval(6 * 86400))
                 ],
                 attempts: [RoutingAttempt(id: "a-1004-1", candidateID: "c-codex", model: "gpt-6.3-astra", servedModel: "gpt-6.3-astra", effort: "medium", startedAt: now.addingTimeInterval(-3300), done: true, status: 200, durationMs: 1620, ttftMs: 430, firstTextMs: 470, firstReasoningMs: 310, flowMs: 1190, error: nil)],
-                prompt: RoutingPromptSummary(window: 272_000, tokens: 96_800, turns: 3, parts: promptParts),
+                prompt: prompt(96_800, turns: 3, window: 272_000),
                 masked: RoutingMaskedSummary(count: 1, distinctCount: 1, kinds: ["email": 1]),
                 done: true, status: 200, durationMs: 1620, ttftMs: 430, flowMs: 1190,
                 inputTokens: 6_900, outputTokens: 1_920, cacheReadTokens: 48_900, cacheWriteTokens: 900, reasoningTokens: 480,
@@ -175,7 +187,7 @@ enum PreviewFixtures {
                     RoutingAttempt(id: "a-1002-1", candidateID: "c-claude-main", model: "claude-opus-5-5", servedModel: nil, effort: "high", startedAt: now.addingTimeInterval(-14400), done: true, status: 429, durationMs: 240, ttftMs: nil, firstTextMs: nil, firstReasoningMs: nil, flowMs: nil, error: "rate_limit_error"),
                     RoutingAttempt(id: "a-1002-2", candidateID: "c-claude-alt", model: "claude-opus-5-5", servedModel: nil, effort: "high", startedAt: now.addingTimeInterval(-14390), done: true, status: 500, durationMs: 610, ttftMs: nil, firstTextMs: nil, firstReasoningMs: nil, flowMs: nil, error: "upstream_unavailable")
                 ],
-                prompt: RoutingPromptSummary(window: 200_000, tokens: 88_000, turns: 4, parts: promptParts),
+                prompt: prompt(88_000, turns: 4),
                 masked: RoutingMaskedSummary(count: 3, distinctCount: 2, kinds: ["email": 2, "phone": 1]),
                 done: true, status: 500, durationMs: 850, ttftMs: nil, flowMs: nil,
                 inputTokens: 8_800, outputTokens: 0, cacheReadTokens: 38_000, cacheWriteTokens: 0, reasoningTokens: 0,
@@ -188,7 +200,7 @@ enum PreviewFixtures {
                 isModelMismatch: false, effort: "medium", group: group,
                 affinity: nil, candidates: candidates,
                 attempts: [RoutingAttempt(id: "a-1001-1", candidateID: "c-claude-main", model: "claude-sonnet-5-5", servedModel: "claude-sonnet-5-5", effort: "medium", startedAt: now.addingTimeInterval(-21600), done: true, status: 200, durationMs: 1520, ttftMs: 460, firstTextMs: 500, firstReasoningMs: nil, flowMs: 1060, error: nil)],
-                prompt: RoutingPromptSummary(window: 200_000, tokens: 64_000, turns: 2, parts: promptParts),
+                prompt: prompt(64_000, turns: 2),
                 masked: RoutingMaskedSummary(count: 1, distinctCount: 1, kinds: ["email": 1]),
                 done: true, status: 200, durationMs: 1520, ttftMs: 460, flowMs: 1060,
                 inputTokens: 5_200, outputTokens: 1_280, cacheReadTokens: 32_400, cacheWriteTokens: 700, reasoningTokens: 140,

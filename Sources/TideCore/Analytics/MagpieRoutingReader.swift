@@ -73,7 +73,9 @@ public struct MagpieRoutingReader: Sendable {
             }
             let lower = value.lowercased()
             if lower.contains("acct_") || lower.contains("sk-") || lower.contains("bearer ") || lower.contains("ghp_")
-                || lower.contains("github_pat_") || lower.hasPrefix("eyj") { return AccountPrivacyMasker.maskEmailOrAccount(value) }
+                || lower.contains("github_pat_") || lower.hasPrefix("eyj") || lower.contains("/eyj") {
+                return AccountPrivacyMasker.maskEmailOrAccount(value)
+            }
             return value
         }
         var unknownCount = 0
@@ -133,7 +135,12 @@ public struct MagpieRoutingReader: Sendable {
                 flowMs: t.number("flow"), error: hasError ? "上游请求失败" : nil
             )
         }
-        let prompt = Self.prompt(line)
+        let prompt = Self.prompt(line) { name in
+            // Check the entire input before shortening paths, including discarded directories.
+            guard !protected.contains(where: { name.contains($0) }),
+                  let label = Self.shortItemName(name) else { return nil }
+            return text(label)
+        }
         let rawMasked = line["masked"] as? LogObject
         let masked = rawMasked.map { m in
             var kinds: [String: Int] = [:]
@@ -180,20 +187,64 @@ public struct MagpieRoutingReader: Sendable {
         )
     }
 
-    private static func prompt(_ line: LogObject) -> RoutingPromptSummary? {
+    private static let promptKinds: Set<String> = [
+        "system", "tools", "mcp", "skills", "memory", "files", "results", "chat",
+        "history", "conversation", "upstream", "user", "assistant"
+    ]
+    private static let itemTags: Set<String> = [
+        "mcp", "namespace", "read", "shell", "result", "user", "project", "local",
+        "memory", "skills", "reminder", "image", "turn", "turns", "more", "compacted"
+    ]
+
+    private static func shortItemName(_ name: String) -> String? {
+        guard name.hasPrefix("/") || name.hasPrefix("~/") || name.contains("\\") || name.contains("/Users/") else {
+            return name
+        }
+        var path = name.replacingOccurrences(of: "\\", with: "/").split(separator: "/")[...]
+        // Never use a home directory's owner as the parent of a top-level file.
+        if let home = path.lastIndex(where: { ["users", "home"].contains($0.lowercased()) }) {
+            path = path[home...].dropFirst(2)
+        } else if path.first == "~" || path.first?.hasSuffix(":") == true {
+            path = path.dropFirst()
+        }
+        let label = path.suffix(2).joined(separator: "/").trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty ? nil : label
+    }
+
+    // The aggregate overview needs counts only. Never retain names without a record's sanitizer.
+    private static func prompt(_ line: LogObject, sanitize: ((String) -> String?)? = nil) -> RoutingPromptSummary? {
         guard let prompt = line["prompt"] as? LogObject else { return nil }
         var counts: [String: Int] = [:]
+        var items: [String: [ContextPromptItem]] = [:]
         for part in prompt["parts"] as? [LogObject] ?? [] {
             guard let tokens = part.number("tokens") else { continue }
             let raw = part.string("kind")?.lowercased() ?? "other"
-            let kind = ["system", "tools", "mcp", "skills", "history", "conversation", "upstream", "user", "assistant"].contains(raw) ? raw : "other"
+            let kind = promptKinds.contains(raw) ? raw : "other"
             counts[kind, default: 0] += tokens
+            guard let sanitize else { continue }
+            for item in part["items"] as? [LogObject] ?? [] {
+                guard let itemTokens = item.number("tokens"), itemTokens > 0,
+                      CFGetTypeID(item["tokens"] as CFTypeRef) != CFBooleanGetTypeID(),
+                      let rawName = item.string("name"), let name = sanitize(rawName) else { continue }
+                let index = items[kind]?.count ?? 0
+                items[kind, default: []].append(ContextPromptItem(
+                    id: "\(kind)-\(index)-\(name)", name: name,
+                    tag: item.string("tag").flatMap { itemTags.contains($0) ? $0 : nil },
+                    tokens: itemTokens, count: item.number("n").flatMap { $0 > 1 ? $0 : nil }
+                ))
+            }
         }
         let total = prompt.number("tokens") ?? counts.values.reduce(0, +)
         let parts = counts.sorted { $0.key < $1.key }.map { kind, tokens in
-            ContextPartShare(id: kind, kind: kind, tokens: tokens, share: Double(tokens) / Double(max(1, total)))
+            let top = (items[kind] ?? []).sorted { $0.tokens > $1.tokens }.prefix(16)
+            return ContextPartShare(
+                id: kind, kind: kind, tokens: tokens, share: Double(tokens) / Double(max(1, total)), items: Array(top)
+            )
         }
-        return RoutingPromptSummary(window: prompt.number("window"), tokens: total, turns: prompt.number("turns"), parts: parts)
+        return RoutingPromptSummary(
+            window: prompt.number("window"), tokens: total, turns: prompt.number("turns"), parts: parts,
+            counted: prompt["counted"] as? Bool, held: prompt["held"] as? Bool
+        )
     }
 
     private func forEachRecord(on date: String, visit: (LogObject) -> Void) {
