@@ -38,6 +38,8 @@ final class TideIOSStore {
     var strictAccountMasking: Bool {
         didSet { UserDefaults.standard.set(strictAccountMasking, forKey: Keys.strictAccountMasking) }
     }
+    static let defaultDailyBudgetUSD: Double = 25.0
+
     var dailyBudgetUSD: Double {
         didSet { UserDefaults.standard.set(dailyBudgetUSD, forKey: Keys.dailyBudgetUSD) }
     }
@@ -107,7 +109,7 @@ final class TideIOSStore {
         self.localNotificationsEnabled = defaults.bool(forKey: Keys.localNotifications)
         self.strictAccountMasking = defaults.bool(forKey: Keys.strictAccountMasking)
         let savedBudget = defaults.double(forKey: Keys.dailyBudgetUSD)
-        self.dailyBudgetUSD = savedBudget > 0 ? savedBudget : 25.0
+        self.dailyBudgetUSD = savedBudget > 0 ? savedBudget : Self.defaultDailyBudgetUSD
         if let ts = defaults.object(forKey: Keys.lastSyncedAt) as? Double {
             self.lastSyncedAt = Date(timeIntervalSince1970: ts)
         }

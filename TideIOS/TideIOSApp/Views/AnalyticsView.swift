@@ -991,64 +991,324 @@ private struct DailyBudgetEditSheet: View {
     @Bindable var store: TideIOSStore
     @Environment(\.dismiss) private var dismiss
 
-    private let presets: [Double] = [10, 25, 50, 100]
+    private let initialBudget: Double
+    @State private var inputText: String
+    @State private var settledBudget: Double
+    @FocusState private var isInputFocused: Bool
+
+    private static let minBudget: Double = 1
+    private static let maxBudget: Double = 100_000
+    private let presetRows: [[Double]] = [
+        [50, 100, 200],
+        [500, 1000, 2000]
+    ]
+
+    private enum ParseResult: Equatable {
+        case valid(Double)
+        case empty
+        case tooManyDecimals
+        case invalid
+    }
+
+    init(store: TideIOSStore) {
+        self.store = store
+        let initial = Self.clampBudget(store.dailyBudgetUSD)
+        self.initialBudget = initial
+        _settledBudget = State(initialValue: initial)
+        _inputText = State(initialValue: Self.formatInputText(initial))
+    }
+
+    private var parseResult: ParseResult {
+        Self.parseBudget(inputText)
+    }
+
+    private var parsedInput: Double? {
+        if case .valid(let amount) = parseResult {
+            return amount
+        }
+        return nil
+    }
+
+    private var activeBudget: Double {
+        parsedInput ?? settledBudget
+    }
+
+    /// Keeps the stepper increment stable while typing so mid-entry digits don't cause the label to jump.
+    private var displayedStep: Double {
+        Self.stepSize(for: isInputFocused ? settledBudget : activeBudget)
+    }
+
+    private var hasUnsavedChanges: Bool {
+        if let valid = parsedInput {
+            return valid != initialBudget
+        }
+        return true
+    }
+
+    private var validationMessage: String? {
+        switch parseResult {
+        case .valid:
+            return nil
+        case .empty:
+            return "请输入每日预算金额（$1 ～ $100,000）。"
+        case .tooManyDecimals:
+            return "最多支持两位小数。"
+        case .invalid:
+            return "请输入 $1 ～ $100,000 之间的有效金额。"
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    HStack {
-                        Text("每日预算（USD）")
-                        Spacer()
-                        Text(String(format: "$%.0f", store.dailyBudgetUSD))
-                            .font(.headline)
-                            .monospacedDigit()
+                    HStack(spacing: 8) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("每日预算（USD）")
+                                if store.currency == .cny,
+                                   let fx = store.effectiveFXRateCNY,
+                                   fx > 0 {
+                                    Text(
+                                        parsedInput.map {
+                                            "约 \(TideIOSStyle.currencyText(usd: $0, currency: .cny, fxRateCNY: fx))"
+                                        } ?? "约 --"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                }
+                            }
+                            Spacer(minLength: 12)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            isInputFocused = true
+                        }
+
+                        HStack(spacing: 3) {
+                            Text("$")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                            TextField("自定义金额", text: $inputText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .font(.headline.monospacedDigit())
+                                .focused($isInputFocused)
+                                .frame(minWidth: 80, maxWidth: 140)
+                                .accessibilityLabel("自定义每日预算金额（美元）")
+                        }
+
+                        if isInputFocused && !inputText.isEmpty {
+                            Button {
+                                inputText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                                    .padding(6)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清空输入")
+                        }
                     }
+
+                    if let validationMessage {
+                        Text(validationMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+
                     Stepper(
-                        "以 $5 为步进调整",
-                        value: Binding(
-                            get: { store.dailyBudgetUSD },
-                            set: { store.dailyBudgetUSD = min(1000, max(5, $0)) }
-                        ),
-                        in: 5...500,
-                        step: 5
-                    )
+                        onIncrement: activeBudget < Self.maxBudget ? {
+                            adjustBudget(by: displayedStep)
+                        } : nil,
+                        onDecrement: activeBudget > Self.minBudget ? {
+                            adjustBudget(by: -displayedStep)
+                        } : nil
+                    ) {
+                        Text("以 $\(Int(displayedStep)) 为步进调整")
+                    }
                 } footer: {
-                    Text("预算进度条显示在「用量 → 总览」顶部；达到 85% 变琥珀色，达到 100% 变红色。")
+                    Text("可直接输入任意自定义金额（$1 ～ $100,000）。预算进度条显示在「用量 → 总览」顶部；达到 85% 变琥珀色，达到 100% 变红色。")
                 }
 
                 Section("快捷预设") {
-                    HStack(spacing: 8) {
-                        ForEach(presets, id: \.self) { value in
-                            Button {
-                                store.dailyBudgetUSD = value
-                            } label: {
-                                Text("$\(Int(value))")
-                                    .font(.subheadline.weight(.semibold))
-                                    .monospacedDigit()
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        store.dailyBudgetUSD == value
-                                            ? TideIOSStyle.tideAccent.opacity(0.18)
-                                            : Color(.tertiarySystemGroupedBackground),
-                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    )
-                                    .foregroundStyle(store.dailyBudgetUSD == value ? TideIOSStyle.tideAccent : .primary)
+                    Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(presetRows, id: \.self) { row in
+                            GridRow {
+                                ForEach(row, id: \.self) { value in
+                                    let isSelected = parsedInput == value
+                                    Button {
+                                        selectPreset(value)
+                                    } label: {
+                                        Text("$\(Int(value).formatted(.number))")
+                                            .font(.subheadline.weight(.semibold))
+                                            .monospacedDigit()
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 9)
+                                            .background(
+                                                isSelected
+                                                    ? TideIOSStyle.tideAccent.opacity(0.18)
+                                                    : Color(.tertiarySystemGroupedBackground),
+                                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            )
+                                            .foregroundStyle(isSelected ? TideIOSStyle.tideAccent : .primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.vertical, 2)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .interactiveDismissDisabled(hasUnsavedChanges)
             .navigationTitle("每日预算")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") {
+                        isInputFocused = false
+                        dismiss()
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .font(.subheadline.weight(.semibold))
+                    Button("完成") {
+                        commitAndDismiss()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .disabled(parsedInput == nil)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button {
+                        isInputFocused = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                    }
+                    .accessibilityLabel("收起键盘")
+                }
+            }
+            .onChange(of: isInputFocused) { _, focused in
+                if !focused, let valid = parsedInput {
+                    settledBudget = valid
+                    inputText = Self.formatInputText(valid)
                 }
             }
         }
+    }
+
+    private func selectPreset(_ value: Double) {
+        isInputFocused = false
+        let normalized = Self.clampBudget(value)
+        settledBudget = normalized
+        inputText = Self.formatInputText(normalized)
+    }
+
+    private func adjustBudget(by delta: Double) {
+        let base = activeBudget
+        isInputFocused = false
+        let next = Self.clampBudget(base + delta)
+        settledBudget = next
+        inputText = Self.formatInputText(next)
+    }
+
+    private func commitAndDismiss() {
+        guard let valid = parsedInput else { return }
+        isInputFocused = false
+        store.dailyBudgetUSD = valid
+        dismiss()
+    }
+
+    private static func clampBudget(_ value: Double) -> Double {
+        let clamped = min(maxBudget, max(minBudget, value.isFinite ? value : TideIOSStore.defaultDailyBudgetUSD))
+        return (clamped * 100).rounded() / 100
+    }
+
+    private static func stepSize(for amount: Double) -> Double {
+        switch amount {
+        case ..<100:
+            return 5
+        case ..<500:
+            return 25
+        case ..<2_000:
+            return 50
+        default:
+            return 100
+        }
+    }
+
+    private static func formatInputText(_ value: Double) -> String {
+        let cents = Int((value * 100).rounded())
+        if cents % 100 == 0 {
+            return "\(cents / 100)"
+        }
+        if cents % 10 == 0 {
+            return String(format: "%.1f", Double(cents) / 100.0)
+        }
+        return String(format: "%.2f", Double(cents) / 100.0)
+    }
+
+    private static func parseBudget(_ raw: String) -> ParseResult {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .empty }
+        text = text
+            .replacingOccurrences(of: "$", with: "")
+            .replacingOccurrences(of: "¥", with: "")
+            .replacingOccurrences(of: "￥", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: "。", with: ".")
+            .replacingOccurrences(of: "．", with: ".")
+        // Normalize full-width digits if pasted
+        text = String(text.unicodeScalars.map { scalar -> Character in
+            if scalar.value >= 0xFF10 && scalar.value <= 0xFF19,
+               let ascii = UnicodeScalar(scalar.value - 0xFF10 + 0x30) {
+                return Character(ascii)
+            }
+            return Character(scalar)
+        })
+
+        if text.contains(",") {
+            if text.contains(".") {
+                text = text.replacingOccurrences(of: ",", with: "")
+            } else {
+                // Intentionally treat standard 3-digit grouping (e.g. "1,000") as thousands separators for USD/CN users.
+                let parts = text.split(separator: ",", omittingEmptySubsequences: false)
+                let looksLikeGrouping = parts.count >= 2
+                    && (1...3).contains(parts[0].count)
+                    && parts.dropFirst().allSatisfy { $0.count == 3 && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }
+                    && parts[0].allSatisfy(\.isASCII) && parts[0].allSatisfy(\.isNumber)
+                if looksLikeGrouping {
+                    text = text.replacingOccurrences(of: ",", with: "")
+                } else if parts.count == 2 {
+                    text = text.replacingOccurrences(of: ",", with: ".")
+                } else {
+                    return .invalid
+                }
+            }
+        }
+
+        // Strict ASCII decimal validation to reject signs, scientific notation (e.g. 1e3), or hex literals (0x10).
+        let dotParts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard dotParts.count <= 2 else { return .invalid }
+        let integerPart = dotParts[0]
+        let fractionalPart = dotParts.count == 2 ? dotParts[1] : Substring("")
+        guard !integerPart.isEmpty || !fractionalPart.isEmpty else { return .invalid }
+        guard integerPart.allSatisfy({ $0.isASCII && $0.isNumber }),
+              fractionalPart.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return .invalid
+        }
+        guard fractionalPart.count <= 2 else { return .tooManyDecimals }
+
+        guard let value = Double(text), value.isFinite else { return .invalid }
+        guard value >= minBudget, value <= maxBudget else { return .invalid }
+        return .valid((value * 100).rounded() / 100)
     }
 }
