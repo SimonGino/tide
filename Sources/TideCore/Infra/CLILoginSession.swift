@@ -114,22 +114,25 @@ public struct CLILoginCommandSpec: Equatable, Sendable {
         case .antigravity:
             let provider = AntigravityProvider(fileAccess: fileAccess, environment: environment)
             guard let cli = provider.resolveCLIPath() else { return nil }
+            let targetHome = isolatedPath ?? AntigravityProvider.managedProfilePath(
+                for: account.id,
+                environment: environment,
+                fileAccess: fileAccess
+            )
             var env = proxyEnv
             for key in AntigravityProvider.scrubbedInheritedEnvironmentKeys {
                 env[key] = ""
             }
             env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
-            // Always force file-based token storage for agy 1.5.16+ (including .systemDefault) so Tide
-            // logins write to $HOME/.gemini/antigravity-cli instead of the shared macOS Keychain.
+            // Always isolate Antigravity logins into a Tide-owned HOME directory with file storage so
+            // external `agy` callers running in Keychain mode cannot overwrite or delete Tide's token.
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
-            if let isolatedPath {
-                env["HOME"] = isolatedPath
-            }
+            env["HOME"] = targetHome
             return CLILoginCommandSpec(
                 executablePath: cli,
                 arguments: ["login", "--no-browser"],
                 environmentOverrides: env,
-                workingDirectory: workDir,
+                workingDirectory: targetHome,
                 usesPTY: false,
                 autoOpenBrowserInApp: true,
                 acceptsCodeInput: true

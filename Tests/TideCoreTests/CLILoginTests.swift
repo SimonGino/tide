@@ -79,10 +79,13 @@ struct CLILoginTests {
         #expect(agySpec?.autoOpenBrowserInApp == true)
         #expect(agySpec?.acceptsCodeInput == true)
 
-        let agyDefaultAcc = AccountIdentity(provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
+        let agyDefaultID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let agyDefaultAcc = AccountIdentity(id: agyDefaultID, provider: .antigravity, alias: "默认", source: .systemDefault, isDefaultActive: true)
         let agyDefaultSpec = CLILoginCommandSpec.resolve(for: agyDefaultAcc, fileAccess: files, environment: env)
+        let expectedManagedHome = "/Users/test/Library/Application Support/Tide/profiles/antigravity-00000000"
         #expect(agyDefaultSpec?.arguments == ["login", "--no-browser"])
-        #expect(agyDefaultSpec?.environmentOverrides["HOME"] == nil)
+        #expect(agyDefaultSpec?.environmentOverrides["HOME"] == expectedManagedHome)
+        #expect(agyDefaultSpec?.workingDirectory == expectedManagedHome)
         #expect(agyDefaultSpec?.environmentOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1")
         #expect(agyDefaultSpec?.environmentOverrides["GEMINI_HOME"] == "")
         #expect(agyDefaultSpec?.environmentOverrides["ANTIGRAVITY_APP_DATA_DIR"] == "")

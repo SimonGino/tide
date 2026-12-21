@@ -162,6 +162,74 @@ struct AntigravityCodexTests {
         #expect(snapshot.tightestPercent == 50.0)
     }
 
+    @Test("AntigravityProvider prefers Tide-managed isolated profile on systemDefault over ~/.gemini and Magpie")
+    func antigravitySystemDefaultPrefersManagedIsolatedProfile() async {
+        let accountID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let managedHome = "/Users/test/Library/Application Support/Tide/profiles/antigravity-00000000"
+
+        let files = MockFileAccess()
+        files.executables.insert("/Users/test/.local/bin/agy")
+        files.files["\(managedHome)/.gemini/antigravity-cli/antigravity-oauth-token-unified"] = Data("isolated-token".utf8)
+        files.files["\(managedHome)/.gemini/antigravity-cli/cli.log"] = Data(
+            "I1216 19:46:49.312749 1 server_oauth.go:382] applyAuthResult: email=isolated-primary@example.com, authMethod=consumer, quotaProject=\n".utf8
+        )
+        // Shared home has a different email (e.g. another tool refreshed Keychain) and must be ignored.
+        files.files["/Users/test/.gemini/antigravity-cli/cli.log"] = Data(
+            "I1216 19:46:49.312749 1 server_oauth.go:382] applyAuthResult: email=shared-other@example.com, authMethod=consumer, quotaProject=\n".utf8
+        )
+
+        let runner = MockProcessRunner()
+        runner.resultToReturn = ProcessResult(
+            exitCode: 0,
+            stdout: #"{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"g5","window":"5h","remaining_fraction":0.9}]}]}}}"#,
+            stderr: ""
+        )
+        let provider = AntigravityProvider(
+            processRunner: runner,
+            fileAccess: files,
+            environment: MockEnv(home: "/Users/test"),
+            clock: MockClock(fixed: Date(timeIntervalSince1970: 1_797_220_000)),
+            retryDelayNanoseconds: 0
+        )
+        let account = AccountIdentity(
+            id: accountID,
+            provider: .antigravity,
+            alias: "默认",
+            source: .systemDefault,
+            isDefaultActive: true
+        )
+        let snapshot = await provider.fetch(account: account)
+
+        #expect(runner.lastEnvOverrides["HOME"] == managedHome)
+        #expect(runner.lastEnvOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1")
+        #expect(snapshot.state.activePayload?.accountEmail == "isolated-primary@example.com")
+
+        // When auth expires in the managed profile, it must report authExpired and NOT fall back to Magpie.
+        files.files["/Users/test/.config/magpie/quotas.json"] = Data("""
+        {
+          "agy-tui:other": {
+            "at": "2026-12-14T00:00:00Z",
+            "quota": {
+              "provider": "agy-tui",
+              "readAt": "2026-12-14T00:00:00Z",
+              "windows": [{"name": "5h", "pool": "Gemini Models", "used": 10, "aside": true}]
+            }
+          }
+        }
+        """.utf8)
+        runner.resultToReturn = ProcessResult(
+            exitCode: 1,
+            stdout: "",
+            stderr: "Error: Please sign in to view account usage."
+        )
+        let expiredSnap = await provider.fetch(account: account)
+        if case .authExpired(let msg, _) = expiredSnap.state {
+            #expect(msg.contains("浏览器登录"))
+        } else {
+            Issue.record("Expected authExpired for managed isolated default account, got \(expiredSnap.state)")
+        }
+    }
+
     @Test("AntigravityProvider forces file token storage on systemDefault when default file token exists and extracts email")
     func antigravitySystemDefaultFileTokenIsolationAndEmail() async {
         let files = MockFileAccess()

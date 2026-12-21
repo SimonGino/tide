@@ -153,6 +153,35 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         return nil
     }
 
+    /// Returns the Tide-owned isolated HOME directory used when a `.systemDefault` Antigravity
+    /// account is logged in through Tide.
+    ///
+    /// Keeping Tide's file token out of `~/.gemini/antigravity-cli` prevents external `agy` callers
+    /// (such as terminal `agy` or Orca running in Keychain mode) from deleting
+    /// `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` on token refresh.
+    public static func managedProfilePath(
+        for accountID: UUID,
+        environment: EnvironmentReading = ProcessEnvironmentReader(),
+        fileAccess: FileAccessing = LocalFileAccessor()
+    ) -> String {
+        let home = fileAccess.expandPath(environment.homeDirectoryPath())
+        let shortID = String(accountID.uuidString.prefix(8))
+        return (home as NSString)
+            .appendingPathComponent("Library/Application Support/Tide/profiles/antigravity-\(shortID)")
+    }
+
+    /// Checks whether a Tide-managed isolated profile already holds a file token for `accountID`.
+    public static func hasManagedFileToken(
+        for accountID: UUID,
+        environment: EnvironmentReading = ProcessEnvironmentReader(),
+        fileAccess: FileAccessing = LocalFileAccessor()
+    ) -> Bool {
+        hasFileToken(
+            inHome: managedProfilePath(for: accountID, environment: environment, fileAccess: fileAccess),
+            fileAccess: fileAccess
+        )
+    }
+
     /// Checks whether a file-based `agy` OAuth token exists under `<home>/.gemini/antigravity-cli`.
     /// When present, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` must be passed so `agy` 1.5.16+ reads the
     /// file token instead of falling back to the shared macOS Keychain.
@@ -206,7 +235,10 @@ public struct AntigravityProvider: QuotaProviderAdapter {
     }
 
     private func magpieFallbackSnapshot(for account: AccountIdentity, now: Date) -> AccountSnapshot? {
-        guard account.source == .systemDefault else { return nil }
+        guard account.source == .systemDefault,
+              !Self.hasManagedFileToken(for: account.id, environment: environment, fileAccess: fileAccess) else {
+            return nil
+        }
         let reader = MagpieQuotaReader(fileAccess: fileAccess, quotasPath: magpieQuotasPath)
         guard let payload = reader.latestQuota(for: .antigravity, now: now) else { return nil }
         return AccountSnapshot(
@@ -244,16 +276,31 @@ public struct AntigravityProvider: QuotaProviderAdapter {
         }
         envOverrides["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         let effectiveHome: String
+        let effectiveErrorSource: AccountSource
         switch account.source {
         case .systemDefault:
-            effectiveHome = fileAccess.expandPath(environment.homeDirectoryPath())
-            envOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = Self.hasFileToken(
-                inHome: effectiveHome,
+            let managedHome = Self.managedProfilePath(
+                for: account.id,
+                environment: environment,
                 fileAccess: fileAccess
-            ) ? "1" : ""
+            )
+            if Self.hasFileToken(inHome: managedHome, fileAccess: fileAccess) {
+                effectiveHome = managedHome
+                effectiveErrorSource = .isolatedProfile(path: managedHome)
+                envOverrides["HOME"] = managedHome
+                envOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+            } else {
+                effectiveHome = fileAccess.expandPath(environment.homeDirectoryPath())
+                effectiveErrorSource = .systemDefault
+                envOverrides["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = Self.hasFileToken(
+                    inHome: effectiveHome,
+                    fileAccess: fileAccess
+                ) ? "1" : ""
+            }
         case .isolatedProfile(let path):
             let expanded = fileAccess.expandPath(path)
             effectiveHome = expanded
+            effectiveErrorSource = account.source
             // agy stores profile data in $HOME/.gemini/antigravity-cli and falls back to shared Keychain
             // unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 is set.
             envOverrides["HOME"] = expanded
@@ -304,7 +351,7 @@ public struct AntigravityProvider: QuotaProviderAdapter {
                 let classified = Self.classifyErrorState(
                     exitCode: result.exitCode,
                     output: errText,
-                    source: account.source
+                    source: effectiveErrorSource
                 )
                 if case .unconfigured = classified,
                    let fallback = magpieFallbackSnapshot(for: account, now: clock.now()) {

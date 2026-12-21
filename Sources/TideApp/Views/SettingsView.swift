@@ -704,7 +704,7 @@ struct SettingsView: View {
                 if !duplicateAliases.isEmpty {
                     let joined = duplicateAliases.joined(separator: "、")
                     return AccountStatusDetail(
-                        text: "与「\(joined)」登录了同一账号（\(email)），可能发生串号；请点击「重新浏览器登录」切换账号",
+                        text: "与「\(joined)」登录了同一账号（\(email)），可能发生串号；请点击右侧「⋯」→「重新浏览器登录」切换账号",
                         color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
                     )
                 }
@@ -714,9 +714,12 @@ struct SettingsView: View {
                payload.sourceLabel != MagpieQuotaReader.sourceLabel {
                 let enabledAgyCount = appState.preferences.accounts.filter { $0.provider == .antigravity && $0.isEnabled }.count
                 if enabledAgyCount > 1,
-                   !AntigravityProvider.hasFileToken(inHome: NSHomeDirectory()) {
+                   !AntigravityProvider.hasManagedFileToken(for: account.id) {
+                    let text = AntigravityProvider.hasFileToken(inHome: NSHomeDirectory())
+                        ? "当前使用共享 ~/.gemini 文件凭证，其他工具刷新 agy 时可能将其清理；点击右侧「⋯」→「重新浏览器登录」可迁移至 Tide 独立目录"
+                        : "当前读取共享系统 Keychain，易与其他工具串号；点击右侧「⋯」→「重新浏览器登录」可切换至 Tide 独立目录隔离存储"
                     return AccountStatusDetail(
-                        text: "当前读取共享系统 Keychain，易与其他工具串号；点击「重新浏览器登录」可切换至文件隔离存储",
+                        text: text,
                         color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
                     )
                 }
@@ -1743,9 +1746,14 @@ struct SettingsView: View {
                 return "已自动只读 Magpie 托管额度快照\(emailSuffix)"
             }
             if account.provider == .antigravity {
-                let storage = AntigravityProvider.hasFileToken(inHome: NSHomeDirectory())
-                    ? "默认 CLI 文件隔离凭证"
-                    : "默认 CLI（系统 Keychain）"
+                let storage: String
+                if AntigravityProvider.hasManagedFileToken(for: account.id) {
+                    storage = "Tide 独立目录隔离凭证"
+                } else if AntigravityProvider.hasFileToken(inHome: NSHomeDirectory()) {
+                    storage = "默认 CLI（共享 ~/.gemini 文件凭证）"
+                } else {
+                    storage = "默认 CLI（系统 Keychain）"
+                }
                 return "\(storage)\(emailSuffix)"
             }
             return "自动只读本机默认 CLI / Magpie 托管额度\(emailSuffix)"

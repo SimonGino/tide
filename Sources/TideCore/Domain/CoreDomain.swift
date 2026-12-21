@@ -11,7 +11,9 @@ public enum ProfileLoginCommand {
         agyPath: String = "agy",
         proxyMode: ProxyMode = .custom,
         proxyURL: String? = nil,
-        systemProxyResolver: () -> String? = ProxyConfiguration.systemProxyURL
+        systemProxyResolver: () -> String? = ProxyConfiguration.systemProxyURL,
+        environment: EnvironmentReading = ProcessEnvironmentReader(),
+        fileAccess: FileAccessing = LocalFileAccessor()
     ) -> String? {
         let proxyPrefix: String
         if let normalized = ProxyConfiguration.effectiveProxyURL(
@@ -28,8 +30,14 @@ public enum ProfileLoginCommand {
         switch account.source {
         case .systemDefault:
             guard account.provider == .antigravity else { return nil }
+            let managedPath = AntigravityProvider.managedProfilePath(
+                for: account.id,
+                environment: environment,
+                fileAccess: fileAccess
+            )
+            let quotedPath = shellQuote(managedPath)
             let quotedBin = shellQuote(agyPath)
-            return "\(proxyPrefix)AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
+            return "\(proxyPrefix)HOME=\(quotedPath) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(quotedBin) login"
         case .isolatedProfile(let path):
             let expanded = NSString(string: path).expandingTildeInPath
             let quotedPath = shellQuote(expanded)
