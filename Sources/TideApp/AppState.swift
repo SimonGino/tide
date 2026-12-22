@@ -100,6 +100,8 @@ final class TideAppState {
     var todayTopModels: [BreakdownItem] = []
     var todayMismatchCount: Int = 0
     var popoverTab: MacPopoverTab = .quotas
+    private(set) var focusedAccountID: UUID?
+    private var clearFocusTask: Task<Void, Never>?
 
     private let store: AccountStore
     private let keychain: KeychainAccessing
@@ -132,6 +134,9 @@ final class TideAppState {
         self.coordinator = QuotaRefreshCoordinator(registry: ProviderRegistry.live(allowClaudeKeychainRead: false))
 
         if demoMode {
+            preferences.accounts = snapshots.map {
+                AccountIdentity(id: $0.accountID, provider: $0.provider, alias: $0.alias, source: $0.source)
+            }
             let now = Date()
             self.recentRouting = PreviewFixtures.demoRoutingResponse(now: now)
             self.todayOverviewSummary = PreviewFixtures.demoTodayOverview(now: now)
@@ -168,14 +173,28 @@ final class TideAppState {
         }
     }
 
-    var menuBarQuotaBadge: MenuBarQuotaBadge? {
-        MenuBarQuotaResolver.resolve(
-            display: preferences.menuBarQuotaDisplay,
+    var menuBarQuotaPresentation: MenuBarQuotaPresentation {
+        MenuBarQuotaResolver.resolveCells(
+            slots: preferences.menuBarQuotaSlots,
             snapshots: snapshots,
+            selectedAccountByProvider: preferences.selectedAccountByProvider,
             displayMode: preferences.quotaDisplayMode,
             lowThresholdPercent: preferences.lowThresholdPercent,
             hideUnconfiguredAccounts: preferences.hideUnconfiguredAccounts
         )
+    }
+
+    func focusAccountFromMenuBar(provider: ProviderID?, accountID: UUID?) {
+        popoverTab = .quotas
+        guard let accountID, let provider = provider ?? snapshot(for: accountID)?.provider else { return }
+        // In compact mode selection itself promotes the account to a full tray.
+        selectAccount(provider: provider, id: accountID)
+        clearFocusTask?.cancel()
+        focusedAccountID = accountID
+        clearFocusTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1400)) } catch { return }
+            self?.focusedAccountID = nil
+        }
     }
 
     func snapshot(for accountID: UUID) -> AccountSnapshot? {
@@ -558,15 +577,16 @@ final class TideAppState {
         if activeBrowserLogin?.accountID == id {
             cancelBrowserLogin()
         }
-        if let existing = preferences.accounts.first(where: { $0.id == id }),
+        if !demoMode, let existing = preferences.accounts.first(where: { $0.id == id }),
            case .appKeychain(let slotID) = existing.source {
             let service = existing.provider == .claude ? ClaudeProvider.appKeychainService : CodexProvider.appKeychainService
             try? keychain.deleteAppOwnedSecret(service: service, account: slotID)
         }
         preferences.accounts.removeAll { $0.id == id }
-        if case .account(let watchedID) = preferences.menuBarQuotaDisplay, watchedID == id {
-            preferences.menuBarQuotaDisplay = .off
-        }
+        preferences.menuBarQuotaSlots.removeAll { $0 == .account(id) }
+        preferences.expandedAccountIDs.removeAll { $0 == id }
+        preferences.selectedAccountByProvider = preferences.selectedAccountByProvider.filter { $0.value != id }
+        snapshots.removeAll { $0.accountID == id }
         persistPreferences()
         Task { await refreshNow(manual: true) }
     }
@@ -611,9 +631,42 @@ final class TideAppState {
         persistPreferences()
     }
 
-    func updateMenuBarQuotaDisplay(_ display: MenuBarQuotaDisplay) {
-        preferences.menuBarQuotaDisplay = display
+    func toggleMenuBarQuotaSlot(_ slot: MenuBarQuotaSlot) {
+        if preferences.menuBarQuotaSlots.contains(slot) {
+            preferences.menuBarQuotaSlots.removeAll { $0 == slot }
+        } else {
+            guard preferences.menuBarQuotaSlots.count < MenuBarQuotaSlot.limit else { return }
+            preferences.menuBarQuotaSlots.append(slot)
+        }
         persistPreferences()
+    }
+
+    func clearMenuBarQuotaSlots() {
+        preferences.menuBarQuotaSlots = []
+        persistPreferences()
+    }
+
+    func updateMenuBarShowLogos(_ show: Bool) {
+        preferences.menuBarShowLogos = show
+        persistPreferences()
+    }
+
+    func updateMenuBarShowAppIcon(_ show: Bool) {
+        preferences.menuBarShowAppIcon = show
+        persistPreferences()
+    }
+
+    func toggleAccountExpanded(_ id: UUID) {
+        if preferences.expandedAccountIDs.contains(id) {
+            preferences.expandedAccountIDs.removeAll { $0 == id }
+        } else {
+            preferences.expandedAccountIDs.append(id)
+        }
+        persistPreferences()
+    }
+
+    func toggleQuotaDisplayMode() {
+        updateQuotaDisplayMode(preferences.quotaDisplayMode == .remaining ? .used : .remaining)
     }
 
     func updateQuotaDisplayMode(_ mode: QuotaDisplayMode) {
@@ -1005,6 +1058,7 @@ final class TideAppState {
     }
 
     private func persistPreferences() {
+        guard !demoMode else { return }
         let snapshot = preferences
         Task { try? await store.save(snapshot) }
     }

@@ -149,6 +149,29 @@ struct SettingsView: View {
 
                     rowDivider
 
+                    if !appState.preferences.menuBarQuotaSlots.isEmpty {
+                        settingsRow(title: "菜单栏厂商图标") {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.menuBarShowLogos },
+                                    set: appState.updateMenuBarShowLogos
+                                ),
+                                options: [(true, "显示"), (false, "仅数字")]
+                            )
+                        }
+                        rowDivider
+                        settingsRow(title: "菜单栏应用图标") {
+                            SettingsSegmentedPill(
+                                selection: Binding(
+                                    get: { appState.preferences.menuBarShowAppIcon },
+                                    set: appState.updateMenuBarShowAppIcon
+                                ),
+                                options: [(true, "显示"), (false, "隐藏")]
+                            )
+                        }
+                        rowDivider
+                    }
+
                     settingsRow(title: "额度显示") {
                         SettingsSegmentedPill(
                             selection: Binding(
@@ -171,7 +194,8 @@ struct SettingsView: View {
                                 set: { appState.updateMultiAccountLayout($0) }
                             ),
                             options: [
-                                (.stacked, "上下展开"),
+                                (.stacked, "全部展开"),
+                                (.compact, "智能折叠"),
                                 (.pills, "胶囊切换")
                             ]
                         )
@@ -305,40 +329,38 @@ struct SettingsView: View {
     }
 
     private var menuBarQuotaPicker: some View {
-        Menu {
-            Button {
-                appState.updateMenuBarQuotaDisplay(.off)
-            } label: {
-                menuSelectionLabel("关闭", selected: appState.preferences.menuBarQuotaDisplay == .off)
+        let accounts = appState.preferences.accounts.filter(\.isEnabled)
+        let providers = ProviderID.allCases.filter { provider in accounts.contains { $0.provider == provider } }
+        let unavailable = appState.preferences.menuBarQuotaSlots.filter { slot in
+            switch slot {
+            case .tightest: false
+            case .providerActive(let provider): !providers.contains(provider)
+            case .account(let id): !accounts.contains { $0.id == id }
             }
-
-            Button {
-                appState.updateMenuBarQuotaDisplay(.tightest)
-            } label: {
-                menuSelectionLabel("最低额度", selected: appState.preferences.menuBarQuotaDisplay == .tightest)
+        }
+        return Menu {
+            Button(action: appState.clearMenuBarQuotaSlots) {
+                menuSelectionLabel("关闭", selected: appState.preferences.menuBarQuotaSlots.isEmpty)
             }
-
-            let selectableAccounts = appState.preferences.accounts
-                .filter(\.isEnabled)
-                .sorted { lhs, rhs in
-                    if lhs.provider == rhs.provider {
-                        return lhs.sortOrder < rhs.sortOrder
+            slotButton(.tightest)
+            if !accounts.isEmpty {
+                Section("跟随厂商当前账号") {
+                    ForEach(providers) { provider in
+                        slotButton(.providerActive(provider))
                     }
-                    let leftIdx = ProviderID.allCases.firstIndex(of: lhs.provider) ?? 0
-                    let rightIdx = ProviderID.allCases.firstIndex(of: rhs.provider) ?? 0
-                    return leftIdx < rightIdx
                 }
-
-            if !selectableAccounts.isEmpty {
-                Divider()
-                ForEach(selectableAccounts) { account in
-                    let isSelected = appState.preferences.menuBarQuotaDisplay == .account(account.id)
-                    let alias = account.alias.isEmpty ? "默认" : account.alias
-                    Button {
-                        appState.updateMenuBarQuotaDisplay(.account(account.id))
-                    } label: {
-                        menuSelectionLabel("\(account.provider.displayName) · \(alias)", selected: isSelected)
+                Section("指定账号") {
+                    ForEach(providers) { provider in
+                        let ordered = accounts.filter { $0.provider == provider }.sorted { $0.sortOrder < $1.sortOrder }
+                        ForEach(ordered) { account in
+                            slotButton(.account(account.id))
+                        }
                     }
+                }
+            }
+            if !unavailable.isEmpty {
+                Section("暂不可用，点按移除") {
+                    ForEach(unavailable, id: \.self) { slot in slotButton(slot) }
                 }
             }
         } label: {
@@ -361,7 +383,18 @@ struct SettingsView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
+        .help("最多选择 \(MenuBarQuotaSlot.limit) 项，按选择顺序显示")
+    }
+
+    private func slotButton(_ slot: MenuBarQuotaSlot) -> some View {
+        let slots = appState.preferences.menuBarQuotaSlots
+        let selected = slots.contains(slot)
+        return Button {
+            appState.toggleMenuBarQuotaSlot(slot)
+        } label: {
+            menuSelectionLabel(slotTitle(slot), selected: selected)
+        }
+        .disabled(!selected && slots.count >= MenuBarQuotaSlot.limit)
     }
 
     @ViewBuilder
@@ -374,17 +407,20 @@ struct SettingsView: View {
     }
 
     private var menuBarQuotaDisplayLabel: String {
-        switch appState.preferences.menuBarQuotaDisplay {
-        case .off:
-            return "关闭"
+        let slots = appState.preferences.menuBarQuotaSlots
+        guard let first = slots.first else { return "关闭" }
+        return slots.count == 1 ? slotTitle(first) : "已选 \(slots.count) 项"
+    }
+
+    private func slotTitle(_ slot: MenuBarQuotaSlot) -> String {
+        switch slot {
         case .tightest:
-            return "最低额度"
+            return "全局最低额度"
+        case .providerActive(let provider):
+            return "\(provider.displayName) · 当前账号"
         case .account(let id):
-            if let account = appState.preferences.accounts.first(where: { $0.id == id }) {
-                let alias = account.alias.isEmpty ? "默认" : account.alias
-                return "\(account.provider.displayName) · \(alias)"
-            }
-            return "关闭"
+            guard let account = appState.preferences.accounts.first(where: { $0.id == id }) else { return "账号不可用" }
+            return "\(account.provider.displayName) · \(account.alias.isEmpty ? "默认" : account.alias)"
         }
     }
 

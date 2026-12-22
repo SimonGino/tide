@@ -95,7 +95,7 @@ struct ProviderIconView: View {
         }
     }
 
-    private static func loadSVGImage(for provider: ProviderID) -> NSImage? {
+    static func loadSVGImage(for provider: ProviderID) -> NSImage? {
         let name = provider.iconFileName.replacingOccurrences(of: ".svg", with: "")
         guard let url = Bundle.module.url(
             forResource: name,

@@ -202,20 +202,26 @@ struct TideApp: App {
         _ = NSApplication.shared
         let now = Date()
         let snapshots = PreviewFixtures.multiAccountSnapshots(now: now)
-        let groups = ProviderID.allCases.map { p in
-            ProviderGroup(provider: p, accounts: snapshots.filter { $0.provider == p })
-        }
+        let overflow = PreviewFixtures.overflowSnapshots(now: now)
         let dirURL = URL(fileURLWithPath: dirPath)
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
 
-        for (name, scheme, bg) in [
-            ("popover-light.png", ColorScheme.light, Color(white: 0.985)),
-            ("popover-dark.png", ColorScheme.dark, Color(red: 0.13, green: 0.14, blue: 0.16))
+        for (name, scheme, layout) in [
+            ("popover-light.png", ColorScheme.light, MultiAccountLayoutStyle.stacked),
+            ("popover-dark.png", .dark, .stacked),
+            ("popover-compact-light.png", .light, .compact),
+            ("popover-compact-dark.png", .dark, .compact),
+            ("popover-pills-overflow-light.png", .light, .pills)
         ] {
+            let bg = scheme == .light ? Color(white: 0.985) : Color(red: 0.13, green: 0.14, blue: 0.16)
+            let source = layout == .stacked ? snapshots : overflow
+            let groups = ProviderID.allCases.map { p in
+                ProviderGroup(provider: p, accounts: source.filter { $0.provider == p })
+            }
             let view = PopoverContentView(
                 groups: groups,
                 selectedAccountByProvider: [:],
-                multiAccountLayout: .stacked,
+                multiAccountLayout: layout,
                 lowThresholdPercent: 15.0,
                 isRefreshing: false,
                 lastUpdated: now,
@@ -233,18 +239,22 @@ struct TideApp: App {
             .padding(20)
             .environment(\.colorScheme, scheme)
 
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2.0
-            if let nsImage = renderer.nsImage,
-               let tiff = nsImage.tiffRepresentation,
-               let rep = NSBitmapImageRep(data: tiff),
-               let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: dirURL.appendingPathComponent(name))
-            }
+            // ImageRenderer omits AppKit-backed scroll views (including overflow pills).
+            let host = NSHostingView(rootView: view)
+            renderHostedPreview(host, size: host.fittingSize, dark: scheme == .dark, to: dirURL.appendingPathComponent(name))
         }
 
         // Also render Settings Accounts & General tabs for visual verification.
         let demoState = TideAppState(demoMode: true)
+        demoState.preferences.menuBarQuotaSlots = [
+            .providerActive(.claude), .providerActive(.codex), .providerActive(.antigravity), .tightest
+        ]
+        demoState.preferences.multiAccountLayout = .compact
+        for dark in [false, true] {
+            let name = dark ? "menubar-multislot-dark.png" : "menubar-multislot-light.png"
+            let png = MenuBarStatusImageRenderer.renderPNGData(cells: demoState.menuBarQuotaPresentation.cells, dark: dark)
+            try? png?.write(to: dirURL.appendingPathComponent(name))
+        }
         demoState.preferences.accounts = [
             AccountIdentity(
                 id: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
@@ -305,28 +315,33 @@ struct TideApp: App {
             let hosting = NSHostingView(
                 rootView: SettingsView(appState: demoState, selectedTab: tab)
             )
-            let size = NSSize(width: 620, height: 540)
-            let window = NSWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .closable],
-                backing: .buffered,
-                defer: false
+            renderHostedPreview(
+                hosting, size: NSSize(width: 620, height: 540), dark: false,
+                to: dirURL.appendingPathComponent(name)
             )
-            window.title = "Tide 设置"
-            window.appearance = NSAppearance(named: .aqua)
-            window.contentView = hosting
-            hosting.frame = NSRect(origin: .zero, size: size)
-            window.layoutIfNeeded()
-            hosting.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
-            hosting.layoutSubtreeIfNeeded()
-            if let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
-                hosting.cacheDisplay(in: hosting.bounds, to: rep)
-                if let png = rep.representation(using: .png, properties: [:]) {
-                    try? png.write(to: dirURL.appendingPathComponent(name))
-                }
-            }
-            window.orderOut(nil)
         }
+    }
+
+    @MainActor
+    private static func renderHostedPreview(_ hosting: NSView, size: NSSize, dark: Bool, to url: URL) {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.contentView = hosting
+        hosting.frame = NSRect(origin: .zero, size: size)
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        hosting.layoutSubtreeIfNeeded()
+        if let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: url)
+            }
+        }
+        window.orderOut(nil)
     }
 }

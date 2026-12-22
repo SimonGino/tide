@@ -3,6 +3,8 @@ import Foundation
 public enum MultiAccountLayoutStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Show every account under a provider stacked vertically as separate cards/trays.
     case stacked
+    /// Show the current account in full and collapse other accounts to summaries.
+    case compact
     /// Keep one compact tray per provider with interactive account pills in the header.
     case pills
 
@@ -99,7 +101,21 @@ public struct TidePreferences: Codable, Equatable, Sendable {
     public var allowClaudeKeychainRead: Bool
     public var hideUnconfiguredAccounts: Bool
     public var multiAccountLayout: MultiAccountLayoutStyle
-    public var menuBarQuotaDisplay: MenuBarQuotaDisplay
+    // Store the legacy projection for synthesized encoding. Both setters route through slots.
+    private var legacyDisplay: MenuBarQuotaDisplay
+    public var menuBarQuotaDisplay: MenuBarQuotaDisplay {
+        get { legacyDisplay }
+        set { menuBarQuotaSlots = newValue.slots }
+    }
+    public var menuBarQuotaSlots: [MenuBarQuotaSlot] {
+        didSet {
+            menuBarQuotaSlots = MenuBarQuotaSlot.sanitized(menuBarQuotaSlots)
+            legacyDisplay = MenuBarQuotaDisplay(slots: menuBarQuotaSlots)
+        }
+    }
+    public var menuBarShowLogos: Bool
+    public var menuBarShowAppIcon: Bool
+    public var expandedAccountIDs: [UUID]
     public var quotaDisplayMode: QuotaDisplayMode
     public var autoRefreshEnabled: Bool
     public var lowThresholdPercent: Double
@@ -119,6 +135,10 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         hideUnconfiguredAccounts: Bool = true,
         multiAccountLayout: MultiAccountLayoutStyle = .stacked,
         menuBarQuotaDisplay: MenuBarQuotaDisplay = .off,
+        menuBarQuotaSlots: [MenuBarQuotaSlot]? = nil,
+        menuBarShowLogos: Bool = true,
+        menuBarShowAppIcon: Bool = true,
+        expandedAccountIDs: [UUID] = [],
         quotaDisplayMode: QuotaDisplayMode = .remaining,
         autoRefreshEnabled: Bool = true,
         lowThresholdPercent: Double = 15.0,
@@ -136,7 +156,12 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         self.allowClaudeKeychainRead = allowClaudeKeychainRead
         self.hideUnconfiguredAccounts = hideUnconfiguredAccounts
         self.multiAccountLayout = multiAccountLayout
-        self.menuBarQuotaDisplay = menuBarQuotaDisplay
+        let slots = MenuBarQuotaSlot.sanitized(menuBarQuotaSlots ?? menuBarQuotaDisplay.slots)
+        self.menuBarQuotaSlots = slots
+        self.legacyDisplay = MenuBarQuotaDisplay(slots: slots)
+        self.menuBarShowLogos = menuBarShowLogos
+        self.menuBarShowAppIcon = menuBarShowAppIcon
+        self.expandedAccountIDs = expandedAccountIDs
         self.quotaDisplayMode = quotaDisplayMode
         self.autoRefreshEnabled = autoRefreshEnabled
         self.lowThresholdPercent = lowThresholdPercent
@@ -160,7 +185,11 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         case allowClaudeKeychainRead
         case hideUnconfiguredAccounts
         case multiAccountLayout
-        case menuBarQuotaDisplay
+        case legacyDisplay = "menuBarQuotaDisplay"
+        case menuBarQuotaSlots
+        case menuBarShowLogos
+        case menuBarShowAppIcon
+        case expandedAccountIDs
         case quotaDisplayMode
         case autoRefreshEnabled
         case lowThresholdPercent
@@ -182,7 +211,15 @@ public struct TidePreferences: Codable, Equatable, Sendable {
         self.allowClaudeKeychainRead = try container.decodeIfPresent(Bool.self, forKey: .allowClaudeKeychainRead) ?? false
         self.hideUnconfiguredAccounts = try container.decodeIfPresent(Bool.self, forKey: .hideUnconfiguredAccounts) ?? true
         self.multiAccountLayout = try container.decodeIfPresent(MultiAccountLayoutStyle.self, forKey: .multiAccountLayout) ?? .stacked
-        self.menuBarQuotaDisplay = try container.decodeIfPresent(MenuBarQuotaDisplay.self, forKey: .menuBarQuotaDisplay) ?? .off
+        let legacy = try container.decodeIfPresent(MenuBarQuotaDisplay.self, forKey: .legacyDisplay) ?? .off
+        // Ignore unknown future slot kinds without losing unrelated preferences.
+        let rawSlots = try container.decodeIfPresent([String].self, forKey: .menuBarQuotaSlots)
+        let slots = MenuBarQuotaSlot.sanitized(rawSlots?.compactMap(MenuBarQuotaSlot.init(rawValue:)) ?? legacy.slots)
+        self.menuBarQuotaSlots = slots
+        self.legacyDisplay = MenuBarQuotaDisplay(slots: slots)
+        self.menuBarShowLogos = try container.decodeIfPresent(Bool.self, forKey: .menuBarShowLogos) ?? true
+        self.menuBarShowAppIcon = try container.decodeIfPresent(Bool.self, forKey: .menuBarShowAppIcon) ?? true
+        self.expandedAccountIDs = try container.decodeIfPresent([UUID].self, forKey: .expandedAccountIDs) ?? []
         self.quotaDisplayMode = try container.decodeIfPresent(QuotaDisplayMode.self, forKey: .quotaDisplayMode) ?? .remaining
         self.autoRefreshEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoRefreshEnabled) ?? true
         self.lowThresholdPercent = try container.decodeIfPresent(Double.self, forKey: .lowThresholdPercent) ?? 15.0

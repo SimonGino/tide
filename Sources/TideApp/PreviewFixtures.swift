@@ -86,6 +86,24 @@ enum PreviewFixtures {
         ]
     }
 
+    static func overflowSnapshots(now: Date) -> [AccountSnapshot] {
+        let extras = ["团队", "测试", "个人", "项目", "工作"].enumerated().map { index, alias in
+            AccountSnapshot(
+                accountID: UUID(), provider: .claude, alias: alias,
+                source: .isolatedProfile(path: "~/tide-demo/\(index)"),
+                state: .loaded(QuotaPayload(
+                    planBadge: "Pro",
+                    windows: [
+                        QuotaWindow(id: "5h", label: "5h", remainingPercent: Double(80 - 9 * index)),
+                        QuotaWindow(id: "7d", label: "7d", remainingPercent: Double(67 - 12 * index))
+                    ],
+                    fetchedAt: now
+                ))
+            )
+        }
+        return multiAccountSnapshots(now: now) + extras
+    }
+
     // MARK: - Read-Only Observability Demo Data (2A-masked)
 
     private static func maskedDemoAccounts() -> [String] {

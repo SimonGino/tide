@@ -35,6 +35,7 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
     private var popover: NSPopover?
     private var hostingController: NSHostingController<AnyView>?
     private var toggleGate = PanelToggleGate()
+    private var cellHitRanges: [MenuBarStatusImageRenderer.HitRange] = []
 
     init(
         appState: TideAppState,
@@ -60,15 +61,13 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.image = Self.loadMenuBarIcon()
-            button.imageScaling = .scaleProportionallyDown
+            button.imageScaling = .scaleNone
             button.imagePosition = .imageOnly
             button.target = self
             button.action = #selector(handleStatusItemClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
-        applyMenuBarBadge(appState.menuBarQuotaBadge)
     }
 
     static func loadMenuBarIcon() -> NSImage? {
@@ -90,8 +89,11 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
 
     private func startObservingMenuBarBadge() {
         withObservationTracking {
-            let badge = appState.menuBarQuotaBadge
-            applyMenuBarBadge(badge)
+            applyMenuBarPresentation(
+                appState.menuBarQuotaPresentation,
+                showLogos: appState.preferences.menuBarShowLogos,
+                showAppIcon: appState.preferences.menuBarShowAppIcon
+            )
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.startObservingMenuBarBadge()
@@ -99,28 +101,30 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         }
     }
 
-    private func applyMenuBarBadge(_ badge: MenuBarQuotaBadge?) {
+    private func applyMenuBarPresentation(
+        _ presentation: MenuBarQuotaPresentation, showLogos: Bool, showAppIcon: Bool
+    ) {
         guard let statusItem, let button = statusItem.button else { return }
-        guard let badge else {
+        button.toolTip = presentation.tooltip
+        guard !presentation.cells.isEmpty else {
+            cellHitRanges = []
             statusItem.length = NSStatusItem.squareLength
-            button.imagePosition = .imageOnly
-            button.attributedTitle = NSAttributedString(string: "")
-            button.title = ""
+            button.image = Self.loadMenuBarIcon()
             return
         }
-
+        let rendered = MenuBarStatusImageRenderer.render(
+            cells: presentation.cells, showLogos: showLogos, showAppIcon: showAppIcon
+        )
+        cellHitRanges = rendered.cellHitRanges
         statusItem.length = NSStatusItem.variableLength
-        button.imagePosition = .imageLeading
-        button.imageHugsTitle = true
+        button.image = rendered.image
+    }
 
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-            .baselineOffset: 0.5
-        ]
-        if badge.isLow {
-            attributes[.foregroundColor] = NSColor.systemRed
-        }
-        button.attributedTitle = NSAttributedString(string: " \(badge.text)", attributes: attributes)
+    private func clickedCell() -> MenuBarQuotaCell? {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseUp,
+              let button = statusItem?.button, let image = button.image else { return nil }
+        let x = button.convert(event.locationInWindow, from: nil).x - (button.bounds.midX - image.size.width / 2)
+        return cellHitRanges.first { $0.range.contains(x) }?.cell
     }
 
     private static func isSecondaryClick(_ event: NSEvent?) -> Bool {
@@ -161,6 +165,9 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         if popover?.isShown == true {
             popover?.performClose(sender)
         } else {
+            if let cell = clickedCell() {
+                appState.focusAccountFromMenuBar(provider: cell.provider, accountID: cell.accountID)
+            }
             openPopover()
         }
     }
@@ -186,6 +193,14 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         refreshItem.isEnabled = !appState.isRefreshing
         refreshItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         menu.addItem(refreshItem)
+
+        let toggle = NSMenuItem(
+            title: appState.preferences.quotaDisplayMode == .remaining ? "切换为已用额度" : "切换为剩余额度",
+            action: #selector(handleMenuToggleQuotaMode), keyEquivalent: ""
+        )
+        toggle.target = self
+        toggle.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: nil)
+        menu.addItem(toggle)
 
         menu.addItem(.separator())
 
@@ -219,6 +234,10 @@ final class MenuBarPanelController: NSObject, NSPopoverDelegate, NSMenuDelegate 
         menu.addItem(quitItem)
 
         return menu
+    }
+
+    @objc private func handleMenuToggleQuotaMode() {
+        appState.toggleQuotaDisplayMode()
     }
 
     @objc private func handleMenuRefresh(_ sender: Any?) {
@@ -338,6 +357,10 @@ private struct PopoverRootView: View {
             lastUpdated: appState.lastUpdated,
             now: Date(),
             enablesScrollOverflow: true,
+            expandedAccountIDs: appState.preferences.expandedAccountIDs,
+            focusedAccountID: appState.focusedAccountID,
+            onToggleExpandAccount: appState.toggleAccountExpanded,
+            onToggleQuotaDisplayMode: appState.toggleQuotaDisplayMode,
             onSelectAccount: { provider, id in
                 appState.selectAccount(provider: provider, id: id)
             },

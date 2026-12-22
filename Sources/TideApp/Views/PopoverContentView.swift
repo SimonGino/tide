@@ -11,6 +11,10 @@ struct PopoverContentView: View {
     let lastUpdated: Date?
     let now: Date
     var enablesScrollOverflow: Bool = false
+    var expandedAccountIDs: [UUID] = []
+    var focusedAccountID: UUID?
+    var onToggleExpandAccount: (UUID) -> Void = { _ in }
+    var onToggleQuotaDisplayMode: () -> Void = {}
     let onSelectAccount: (ProviderID, UUID) -> Void
     let onRefresh: () -> Void
     var onRefreshAccount: ((UUID) -> Void)? = nil
@@ -30,6 +34,7 @@ struct PopoverContentView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var expandedRouteID: Int64?
+    @State private var showingAllProviders: Set<ProviderID> = []
     @State private var measuredCardsHeight: CGFloat = 0
     @State private var measuredFooterHeight: CGFloat = 0
 
@@ -44,12 +49,24 @@ struct PopoverContentView: View {
                     staticBody
 
                     VStack(alignment: .leading, spacing: 11) {
-                        ScrollView(.vertical) {
-                            tabSection
-                                .padding(.horizontal, 13)
-                                .padding(.top, 12)
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical) {
+                                tabSection
+                                    .padding(.horizontal, 13)
+                                    .padding(.top, 12)
+                            }
+                            .scrollIndicators(.automatic)
+                            .onAppear {
+                                if let focusedAccountID { proxy.scrollTo(focusedAccountID, anchor: .center) }
+                            }
+                            .onChange(of: focusedAccountID) { _, id in
+                                if let id {
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        proxy.scrollTo(id, anchor: .center)
+                                    }
+                                }
+                            }
                         }
-                        .scrollIndicators(.automatic)
 
                         footerSection
                             .padding(.horizontal, 13)
@@ -165,6 +182,15 @@ struct PopoverContentView: View {
                         quotaDisplayMode: quotaDisplayMode,
                         lowThresholdPercent: lowThresholdPercent,
                         now: now,
+                        expandedAccountIDs: expandedAccountIDs,
+                        focusedAccountID: focusedAccountID,
+                        showingAll: showingAllProviders.contains(group.provider),
+                        onToggleShowAll: {
+                            if !showingAllProviders.insert(group.provider).inserted {
+                                showingAllProviders.remove(group.provider)
+                            }
+                        },
+                        onToggleExpandAccount: onToggleExpandAccount,
                         onSelectAccount: { id in onSelectAccount(group.provider, id) },
                         onRefreshAccount: { id in
                             if let onRefreshAccount {
@@ -192,8 +218,20 @@ struct PopoverContentView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .lineLimit(1)
 
-                Spacer()
+                Button(action: onToggleQuotaDisplayMode) {
+                    Text(quotaDisplayMode == .remaining ? "剩余" : "已用")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(TideTheme.trayBackground(for: colorScheme), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(quotaDisplayMode == .remaining ? "切换为已用额度" : "切换为剩余额度")
+
+                Spacer(minLength: 0)
 
                 Button(action: onRefresh) {
                     Group {
@@ -246,8 +284,7 @@ struct PopoverContentView: View {
     }
 
     private var footerSummaryText: String {
-        let base = "\(QuotaFormatter.relativeUpdatedString(from: lastUpdated, now: now)) · \(totalAccounts) 账号"
-        return quotaDisplayMode == .used ? "\(base) · 已用" : base
+        "\(QuotaFormatter.relativeUpdatedString(from: lastUpdated, now: now)) · \(totalAccounts) 账号"
     }
 
     private var emptyPopoverCard: some View {
@@ -290,11 +327,14 @@ private struct ProviderCardView: View {
     let quotaDisplayMode: QuotaDisplayMode
     let lowThresholdPercent: Double
     let now: Date
+    let expandedAccountIDs: [UUID]
+    let focusedAccountID: UUID?
+    let showingAll: Bool
+    let onToggleShowAll: () -> Void
+    let onToggleExpandAccount: (UUID) -> Void
     let onSelectAccount: (UUID) -> Void
     let onRefreshAccount: (UUID) -> Void
     let onOpenSettings: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isMultiAccount = group.accounts.count > 1
@@ -307,6 +347,7 @@ private struct ProviderCardView: View {
                 Text(group.provider.displayName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
+                    .fixedSize()
 
                 if isMultiAccount, multiAccountLayout == .pills, let plan = selected?.planBadge {
                     Text(plan)
@@ -341,30 +382,115 @@ private struct ProviderCardView: View {
             .padding(.horizontal, 2)
 
             if isMultiAccount && multiAccountLayout == .stacked {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(group.accounts) { account in
-                        AccountMetricsTray(
-                            snapshot: account,
-                            showAccountHeader: true,
-                            quotaDisplayMode: quotaDisplayMode,
-                            lowThresholdPercent: lowThresholdPercent,
-                            now: now,
-                            onRefresh: { onRefreshAccount(account.accountID) },
-                            onOpenSettings: onOpenSettings
-                        )
-                    }
+                ForEach(group.accounts) { account in
+                    tray(account, showHeader: true)
                 }
             } else if let selected {
-                AccountMetricsTray(
-                    snapshot: selected,
-                    showAccountHeader: false,
-                    quotaDisplayMode: quotaDisplayMode,
-                    lowThresholdPercent: lowThresholdPercent,
-                    now: now,
-                    onRefresh: { onRefreshAccount(selected.accountID) },
-                    onOpenSettings: onOpenSettings
+                tray(selected, showHeader: isMultiAccount && multiAccountLayout == .compact)
+                if isMultiAccount && multiAccountLayout == .compact {
+                    secondaryAccounts(excluding: selected.accountID)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func secondaryAccounts(excluding primary: UUID) -> some View {
+        let secondary = group.accounts.filter { $0.accountID != primary }
+        let collapsed = secondary.filter { !expandedAccountIDs.contains($0.accountID) }
+        let hidden = secondary.count > 4 ? Set(collapsed.dropFirst(3).map(\.accountID)) : []
+        ForEach(secondary) { account in
+            if expandedAccountIDs.contains(account.accountID) {
+                tray(account, showHeader: true, collapsible: true)
+            } else if showingAll || !hidden.contains(account.accountID) {
+                CompactAccountBriefRow(
+                    snapshot: account, quotaDisplayMode: quotaDisplayMode, lowThresholdPercent: lowThresholdPercent,
+                    onExpand: { onToggleExpandAccount(account.accountID) }
                 )
             }
+        }
+        if !hidden.isEmpty {
+            Button(showingAll ? "收起其余账号" : "展开其余 \(hidden.count) 个账号", action: onToggleShowAll)
+                .font(.system(size: 11, weight: .medium))
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 2)
+        }
+    }
+
+    private func tray(_ account: AccountSnapshot, showHeader: Bool, collapsible: Bool = false) -> some View {
+        let focused = focusedAccountID == account.accountID
+        return AccountMetricsTray(
+            snapshot: account, showAccountHeader: showHeader, quotaDisplayMode: quotaDisplayMode,
+            lowThresholdPercent: lowThresholdPercent, now: now,
+            onRefresh: { onRefreshAccount(account.accountID) }, onOpenSettings: onOpenSettings,
+            onCollapse: collapsible ? { onToggleExpandAccount(account.accountID) } : nil
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                .opacity(focused ? 0.65 : 0)
+                .animation(.easeOut(duration: 0.3), value: focused)
+                .allowsHitTesting(false)
+        }
+        .id(account.accountID)
+    }
+}
+
+private struct CompactAccountBriefRow: View {
+    let snapshot: AccountSnapshot
+    let quotaDisplayMode: QuotaDisplayMode
+    let lowThresholdPercent: Double
+    let onExpand: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: onExpand) {
+            HStack(spacing: 5) {
+                AccountStatusDot(snapshot: snapshot, lowThresholdPercent: lowThresholdPercent)
+                Text(snapshot.alias.isEmpty ? "默认" : snapshot.alias)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .layoutPriority(1)
+                if let plan = snapshot.planBadge {
+                    Text(plan)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Text(summary)
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(2)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(TideTheme.trayBackground(for: colorScheme), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var summary: String {
+        let windows = MenuBarQuotaResolver.primaryWindows(for: snapshot)
+        if !windows.isEmpty {
+            return windows.map { window in
+                let label = window.label.components(separatedBy: " · ").last ?? window.label
+                let percent = quotaDisplayMode.displayedPercent(fromRemaining: window.remainingPercent)
+                return "\(label) \(QuotaFormatter.percentString(percent))"
+            }.joined(separator: " · ")
+        }
+        switch snapshot.state {
+        case .idle, .loading: return "获取中…"
+        case .authExpired: return "需登录"
+        case .unconfigured: return "未配置"
+        case .rateLimited: return "已限流"
+        case .error: return "获取失败"
+        case .loaded: return "暂无额度"
         }
     }
 }
@@ -377,8 +503,45 @@ private struct AccountPillSwitcher: View {
     let onSelect: (UUID) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var fadingEdges: Edge.Set = [.trailing]
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            pills.fixedSize()
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    pills.fixedSize().padding(.vertical, 2)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+                    var edges: Edge.Set = []
+                    if geometry.visibleRect.minX > 1 { edges.insert(.leading) }
+                    if geometry.visibleRect.maxX < geometry.contentSize.width - 1 { edges.insert(.trailing) }
+                    return edges
+                } action: { _, edges in
+                    fadingEdges = edges
+                }
+                .mask {
+                    HStack(spacing: 0) {
+                        if fadingEdges.contains(.leading) {
+                            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: 12)
+                        }
+                        Color.black
+                        if fadingEdges.contains(.trailing) {
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: 12)
+                        }
+                    }
+                }
+                .onChange(of: selectedID, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id.uuidString, anchor: .center) }
+                }
+            }
+        }
+    }
+
+    private var pills: some View {
         HStack(spacing: 4) {
             ForEach(accounts) { account in
                 let isSelected = account.accountID == selectedID
@@ -390,11 +553,16 @@ private struct AccountPillSwitcher: View {
                         Circle()
                             .fill(TideTheme.fillColor(for: severity, colorScheme: colorScheme))
                             .frame(width: 5, height: 5)
-                        Text(pillLabel(for: account))
-                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-                            .monospacedDigit()
+                        Text(account.alias.isEmpty ? "默认" : account.alias)
                             .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 90)
+                        if let percent = account.tightestPercent {
+                            Text(QuotaFormatter.percentString(quotaDisplayMode.displayedPercent(fromRemaining: percent)))
+                                .monospacedDigit()
+                        }
                     }
+                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(
@@ -409,16 +577,30 @@ private struct AccountPillSwitcher: View {
                     .foregroundStyle(isSelected ? .primary : .secondary)
                 }
                 .buttonStyle(.plain)
+                .id(account.accountID.uuidString)
             }
         }
     }
+}
 
-    private func pillLabel(for account: AccountSnapshot) -> String {
-        if let pct = account.tightestPercent {
-            let displayed = quotaDisplayMode.displayedPercent(fromRemaining: pct)
-            return "\(account.alias) \(QuotaFormatter.percentString(displayed))"
+private struct AccountStatusDot: View {
+    let snapshot: AccountSnapshot
+    let lowThresholdPercent: Double
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Circle().fill(color).frame(width: 5.5, height: 5.5)
+    }
+
+    private var color: Color {
+        if !snapshot.windows.isEmpty {
+            return TideTheme.fillColor(for: snapshot.tightestSeverity(lowThreshold: lowThresholdPercent), colorScheme: colorScheme)
         }
-        return account.alias
+        switch snapshot.state {
+        case .authExpired, .rateLimited: return TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
+        case .error: return TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+        default: return Color.secondary.opacity(0.55)
+        }
     }
 }
 
@@ -430,6 +612,7 @@ private struct AccountMetricsTray: View {
     let now: Date
     let onRefresh: () -> Void
     let onOpenSettings: () -> Void
+    let onCollapse: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -437,9 +620,7 @@ private struct AccountMetricsTray: View {
         VStack(alignment: .leading, spacing: 6) {
             if showAccountHeader {
                 HStack(alignment: .center, spacing: 5) {
-                    Circle()
-                        .fill(headerDotColor)
-                        .frame(width: 5.5, height: 5.5)
+                    AccountStatusDot(snapshot: snapshot, lowThresholdPercent: lowThresholdPercent)
 
                     Text(snapshot.alias.isEmpty ? "默认" : snapshot.alias)
                         .font(.system(size: 11.5, weight: .semibold))
@@ -453,6 +634,17 @@ private struct AccountMetricsTray: View {
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                    }
+                    if let onCollapse {
+                        Button(action: onCollapse) {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 9, weight: .semibold))
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("收起账号")
                     }
                 }
 
@@ -508,21 +700,6 @@ private struct AccountMetricsTray: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(TideTheme.trayBackground(for: colorScheme))
         )
-    }
-
-    private var headerDotColor: Color {
-        if !snapshot.windows.isEmpty {
-            let severity = snapshot.tightestSeverity(lowThreshold: lowThresholdPercent)
-            return TideTheme.fillColor(for: severity, colorScheme: colorScheme)
-        }
-        switch snapshot.state {
-        case .authExpired, .rateLimited:
-            return TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
-        case .error:
-            return TideTheme.fillColor(for: .low, colorScheme: colorScheme)
-        default:
-            return Color.secondary.opacity(0.55)
-        }
     }
 
     private struct StaleBannerInfo {
