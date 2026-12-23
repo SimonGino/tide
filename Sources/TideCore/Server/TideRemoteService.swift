@@ -5,6 +5,7 @@ import Foundation
 public actor TideRemoteService: RemoteAPIDataProvider {
     private let store: UsageHistoryStore
     private let ingestor: MagpieUsageIngestor
+    private let antigravityIngestor: AntigravityTranscriptIngestor
     private let balanceReader: MagpieBalanceReader
     private let liveTraceClient: MagpieLiveTraceClient
     private let routingReader: MagpieRoutingReader
@@ -24,13 +25,14 @@ public actor TideRemoteService: RemoteAPIDataProvider {
     private var cachedPricing: MagpiePricingCatalog?
     private var lastPricingLoadedAt: Date?
     private var lastIngestAt: Date?
-    private var lastIngestResult: IngestResult?
+    private var lastMagpieResult: IngestResult?
     private var inFlightIngestTask: Task<IngestResult?, Never>?
     private var lastQuotaRefreshAt: Date?
 
     public init(
         store: UsageHistoryStore,
         ingestor: MagpieUsageIngestor = MagpieUsageIngestor(),
+        antigravityIngestor: AntigravityTranscriptIngestor = AntigravityTranscriptIngestor(),
         balanceReader: MagpieBalanceReader = MagpieBalanceReader(),
         alertEngine: AlertEngine = AlertEngine(),
         webhookSender: WebhookAlertSender = WebhookAlertSender(),
@@ -46,6 +48,7 @@ public actor TideRemoteService: RemoteAPIDataProvider {
     ) {
         self.store = store
         self.ingestor = ingestor
+        self.antigravityIngestor = antigravityIngestor
         self.balanceReader = balanceReader
         self.queryEngine = AnalyticsQueryEngine(store: store, balanceReader: balanceReader, clock: clock)
         self.alertEngine = alertEngine
@@ -130,7 +133,7 @@ public actor TideRemoteService: RemoteAPIDataProvider {
     public func healthResponse() async -> RemoteHealthResponse {
         let now = clock.now()
         let pricing = loadPricingIfNeeded(now: now)
-        let ingest = await ingestIfNeeded(pricing: pricing, now: now, force: false)
+        let magpie = await ingestIfNeeded(pricing: pricing, now: now, force: false)
         let snapshots = await fetchCurrentSnapshots()
         let latestQuota = lastQuotaRefreshAt ?? snapshots.compactMap { $0.state.activePayload?.fetchedAt }.max()
 
@@ -140,8 +143,8 @@ public actor TideRemoteService: RemoteAPIDataProvider {
             hostName: hostName,
             generatedAt: now,
             lastQuotaRefreshAt: latestQuota,
-            magpieAvailable: ingest?.sourceAvailable ?? false,
-            magpieIngestedRecords: ingest?.totalIngestedRecords ?? 0,
+            magpieAvailable: magpie?.sourceAvailable ?? false,
+            magpieIngestedRecords: magpie?.totalIngestedRecords ?? 0,
             fxRateCNY: pricing.fxRateCNY
         )
     }
@@ -199,7 +202,7 @@ public actor TideRemoteService: RemoteAPIDataProvider {
         statusFilter: LedgerStatusFilter = .all, query: String? = nil, limit: Int = 100
     ) async -> RemoteLedgerResponse {
         let now = clock.now()
-        return MagpieLedgerReader(fileAccess: fileAccess).buildLedger(
+        return MagpieLedgerReader(fileAccess: fileAccess, antigravityRoots: antigravityIngestor.roots).buildLedger(
             period: period, agent: agent, model: model, provider: provider, statusFilter: statusFilter,
             query: query, limit: limit, pricing: loadPricingIfNeeded(now: now), now: now
         )
@@ -278,25 +281,22 @@ public actor TideRemoteService: RemoteAPIDataProvider {
         return fresh
     }
 
+    /// Refresh both sources. Only Magpie contributes to the remote health fields.
     private func ingestIfNeeded(pricing: MagpiePricingCatalog, now: Date, force: Bool) async -> IngestResult? {
         if let inFlightIngestTask { return await inFlightIngestTask.value }
         if !force,
            let last = lastIngestAt,
-           now.timeIntervalSince(last) < 10.0,
-           let prev = lastIngestResult {
-            return prev
+           now.timeIntervalSince(last) < 10.0 {
+            return lastMagpieResult
         }
         // Publish before suspending: all reentrant callers must share the same cursor read + commit.
         let task = Task<IngestResult?, Never> {
             defer { inFlightIngestTask = nil }
-            do {
-                let result = try await ingestor.ingestIncremental(into: store, pricing: pricing)
-                lastIngestAt = now
-                lastIngestResult = result
-                return result
-            } catch {
-                return lastIngestResult
-            }
+            let magpie = try? await ingestor.ingestIncremental(into: store, pricing: pricing)
+            _ = try? await antigravityIngestor.ingestIncremental(into: store, pricing: pricing)
+            lastIngestAt = now
+            lastMagpieResult = magpie
+            return magpie
         }
         inFlightIngestTask = task
         return await task.value

@@ -97,6 +97,17 @@ struct TideCLIMain {
         }
     }
 
+    private static func ingestUsage(into store: UsageHistoryStore, pricing: MagpiePricingCatalog) async throws -> String {
+        let magpie = try? await MagpieUsageIngestor().ingestIncremental(into: store, pricing: pricing)
+        let agy = try? await AntigravityTranscriptIngestor().ingestIncremental(into: store, pricing: pricing)
+        guard magpie != nil || agy != nil else { throw CocoaError(.fileReadUnknown) }
+        if magpie == nil { fputs("Magpie ingestion failed; using stored history.\n", stderr) }
+        if agy == nil { fputs("Antigravity ingestion failed; using stored history.\n", stderr) }
+        let m = magpie?.totalIngestedRecords ?? 0, a = agy?.totalIngestedRecords ?? 0
+        let added = (magpie?.linesProcessed ?? 0) + (agy?.linesProcessed ?? 0)
+        return "ingested \(m + a) records (+\(added) new; Magpie \(m), agy \(a))"
+    }
+
     private static func runAnalytics(args: [String]) async {
         let jsonMode = args.contains("--json")
 
@@ -123,8 +134,7 @@ struct TideCLIMain {
         do {
             let historyStore = try UsageHistoryStore()
             let pricing = MagpiePricingCatalog.load()
-            let ingestor = MagpieUsageIngestor()
-            let ingestResult = try await ingestor.ingestIncremental(into: historyStore, pricing: pricing)
+            let summary = try await ingestUsage(into: historyStore, pricing: pricing)
             let engine = AnalyticsQueryEngine(store: historyStore)
             let analytics = await engine.buildAnalytics(range: range, fxRateCNY: pricing.fxRateCNY)
 
@@ -144,7 +154,7 @@ struct TideCLIMain {
                 currency: currency,
                 fxRateCNY: analytics.fxRateCNY
             )
-            print("Tide Analytics (\(range.displayName)) — ingested \(ingestResult.totalIngestedRecords) records (+\(ingestResult.linesProcessed) new)")
+            print("Tide Analytics (\(range.displayName)) — \(summary)")
             print("  Total: \(costText) | \(analytics.totals.calls) calls | eff \(QuotaFormatter.compactTokenString(analytics.totals.effectiveTokens)) | cache \(QuotaFormatter.compactTokenString(analytics.totals.cacheReadTokens))")
 
             let cacheHit = analytics.health.cacheHitRate.map { QuotaFormatter.percentString($0 * 100) } ?? "--"
@@ -322,8 +332,7 @@ struct TideCLIMain {
         do {
             let historyStore = try UsageHistoryStore()
             let pricing = MagpiePricingCatalog.load()
-            let ingestor = MagpieUsageIngestor()
-            _ = try await ingestor.ingestIncremental(into: historyStore, pricing: pricing)
+            let summary = try await ingestUsage(into: historyStore, pricing: pricing)
             let engine = AnalyticsQueryEngine(store: historyStore)
             let bill = await engine.buildBill(
                 dateKey: dateKey,
@@ -347,6 +356,7 @@ struct TideCLIMain {
             let saved = QuotaFormatter.currencyString(usd: bill.totals.cacheSavingsUSD, currency: currency, fxRateCNY: bill.fxRateCNY)
             print("========================================")
             print("  TIDE · \(bill.title) (\(bill.receiptNumber))")
+            print("  \(summary)")
             print("  \(bill.personaEmoji) \(bill.personaTitle) — \(bill.personaTagline)")
             print("----------------------------------------")
             print("  总 Token : \(QuotaFormatter.compactTokenString(bill.totals.totalTokens)) (\(bill.totals.calls) calls)")

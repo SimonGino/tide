@@ -107,6 +107,7 @@ public struct MagpiePricingCatalog: Sendable {
         "anthropic",
         "openai",
         "google",
+        "google-vertex",
         "minimax",
         "deepseek",
         "alibaba",

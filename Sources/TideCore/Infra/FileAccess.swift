@@ -47,6 +47,7 @@ public protocol FileAccessing: Sendable {
     func writeDataAtomically(_ data: Data, toPath path: String) throws
     func fileMetadata(atPath path: String) -> FileMetadata?
     func readChunk(atPath path: String, offset: UInt64, maxBytes: Int) throws -> Data
+    func readRegularChunk(atPath path: String, inode: UInt64, offset: UInt64, maxBytes: Int) throws -> Data
 }
 
 public extension FileAccessing {
@@ -58,6 +59,10 @@ public extension FileAccessing {
     func fileMetadata(atPath path: String) -> FileMetadata? {
         guard let data = try? readData(atPath: path) else { return nil }
         return FileMetadata(inode: 1, size: UInt64(data.count), modifiedAt: nil)
+    }
+
+    func readRegularChunk(atPath path: String, inode: UInt64, offset: UInt64, maxBytes: Int) throws -> Data {
+        try readChunk(atPath: path, offset: offset, maxBytes: maxBytes)
     }
 
     func readChunk(atPath path: String, offset: UInt64, maxBytes: Int) throws -> Data {
@@ -128,6 +133,20 @@ public struct LocalFileAccessor: FileAccessing {
         let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         let modified = attrs[.modificationDate] as? Date
         return FileMetadata(inode: inode, size: size, modifiedAt: modified)
+    }
+
+    /// A discovered transcript can be replaced between stat and read. Never follow a
+    /// link to another file, open a pipe for blocking I/O, or tail a different inode.
+    public func readRegularChunk(atPath path: String, inode: UInt64, offset: UInt64, maxBytes: Int) throws -> Data {
+        let fd = open(expandPath(path), O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_nlink == 1, info.st_ino == inode else { throw CocoaError(.fileReadUnknown) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        try handle.seek(toOffset: offset)
+        return try handle.read(upToCount: maxBytes) ?? Data()
     }
 
     public func readChunk(atPath path: String, offset: UInt64, maxBytes: Int) throws -> Data {

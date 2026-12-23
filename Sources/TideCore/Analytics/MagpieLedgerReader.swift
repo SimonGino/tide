@@ -4,15 +4,18 @@ public struct MagpieLedgerReader: Sendable {
     private let fileAccess: FileAccessing
     private let usagePath: String
     private let archiveDirectory: String
+    private let transcripts: AntigravityTranscriptIngestor
 
     public init(
         fileAccess: FileAccessing = LocalFileAccessor(),
         usagePath: String = MagpieUsageIngestor.defaultUsagePath,
-        archiveDirectory: String = "~/.config/magpie/usage-archive"
+        archiveDirectory: String = "~/.config/magpie/usage-archive",
+        antigravityRoots: [AntigravityTranscriptRoot] = AntigravityTranscriptIngestor.defaultRoots
     ) {
         self.fileAccess = fileAccess
         self.usagePath = usagePath
         self.archiveDirectory = archiveDirectory
+        self.transcripts = AntigravityTranscriptIngestor(fileAccess: fileAccess, roots: antigravityRoots)
     }
 
     public func buildLedger(
@@ -50,6 +53,22 @@ public struct MagpieLedgerReader: Sendable {
         func newestFirst(_ a: UsageLedgerRow, _ b: UsageLedgerRow) -> Bool {
             a.timestamp != b.timestamp ? a.timestamp > b.timestamp : a.id > b.id
         }
+        func append(_ row: UsageLedgerRow, usage: UsageTotals) {
+            totals.add(usage)
+            rows.append(row)
+            // Bound memory even when scanning years of logs; KPIs still cover every match.
+            if rows.count >= max(pageSize * 2, 512) {
+                rows.sort(by: newestFirst)
+                rows.removeLast(rows.count - pageSize)
+            }
+        }
+        func matches(_ client: String, _ channel: String, _ requested: String, served: String? = nil) -> Bool {
+            agents.insert(client)
+            models.insert(requested)
+            providers.insert(channel)
+            return (agent == nil || agent == client) && (provider == nil || provider == channel)
+                && (model == nil || model == requested || model == served)
+        }
         let minDatePrefix: String? = {
             guard period != .all else { return nil }
             var utc = Calendar(identifier: .gregorian)
@@ -67,11 +86,7 @@ public struct MagpieLedgerReader: Sendable {
                 let client = line.label("agent") ?? "other"
                 let served = line.label("served")
                 let requested = line.label("model") ?? line.label("req") ?? served ?? "未匹配模型"
-                agents.insert(client)
-                models.insert(requested)
-                providers.insert(channel)
-                guard agent == nil || agent == client, provider == nil || provider == channel,
-                      model == nil || model == requested || model == served else { return }
+                guard matches(client, channel, requested, served: served) else { return }
                 let tier = line.label("tier_served")
                 let isFast = ["fast", "priority", "ultra"].contains { tier?.lowercased().contains($0) == true }
                 let mismatch = MagpieLog.mismatch(requested, served)
@@ -94,14 +109,13 @@ public struct MagpieLedgerReader: Sendable {
                 let usage = MagpieLog.totals(line, model: served ?? requested, provider: channel, pricing: pricing)
                 let ms = line.number("ms"), ttft = line.number("ttft_ms"), flow = line.number("flow_ms")
                 let speed = MagpieLog.speed(output: usage.outputTokens, flow: flow, duration: ms, ttft: ttft)
-                totals.add(usage)
                 if error { totals.errorCalls += 1 }
                 if wasRetried { retried += 1 }
                 if mismatch { mismatches += 1 }
                 if isFast { fast += 1 }
                 if let ttft { ttftSum += Double(ttft); ttftCount += 1 }
                 if let speed { speedSum += speed; speedCount += 1 }
-                rows.append(UsageLedgerRow(
+                append(UsageLedgerRow(
                     id: "\(index):\(offset)", timestamp: timestamp, agent: client, provider: channel, accountLabel: account,
                     model: requested, servedModel: served, isModelMismatch: mismatch, effort: line.label("effort"),
                     tierServed: tier, isFast: isFast, requestType: line.label("request_type"), status: status,
@@ -112,12 +126,34 @@ public struct MagpieLedgerReader: Sendable {
                     costUSD: usage.costUSD, cacheSavingsUSD: usage.cacheSavingsUSD, sessionID: session,
                     routeID: route, stopReason: line.label("stop"), tokensPerSecond: speed, isError: error,
                     icon: line.label("icon")
-                ))
-                // Bound memory even when scanning years of archives; KPIs still cover every match.
-                if rows.count >= max(pageSize * 2, 512) {
-                    rows.sort(by: newestFirst)
-                    rows.removeLast(rows.count - pageSize)
+                ), usage: usage)
+            }
+        }
+        for file in transcripts.discoverTranscriptFiles() {
+            guard let meta = fileAccess.fileMetadata(atPath: file.path) else { continue }
+            if period != .all, let modified = meta.modifiedAt, modified < start { continue }
+            let session = "agy:" + file.sessionID
+            var lastModel: String?
+            transcripts.scan(path: file.path, metadata: meta, from: 0, lastModel: &lastModel, pricing: pricing) { offset, turn in
+                let client = TranscriptUsage.agent, channel = TranscriptUsage.provider, account = TranscriptUsage.account
+                let usage = turn.totals, error = usage.errorCalls > 0
+                guard turn.timestamp >= start, turn.timestamp <= now, matches(client, channel, turn.model),
+                      statusFilter == .all || (statusFilter == .errors && error) else { return }
+                let status = error ? 500 : 200
+                if !needle.isEmpty {
+                    let fields = [channel, client, turn.model, account, session, turn.effort ?? "", String(status)]
+                    guard fields.contains(where: { $0.lowercased().contains(needle) }) else { return }
                 }
+                append(UsageLedgerRow(
+                    id: "\(session):\(offset)", timestamp: turn.timestamp, agent: client, provider: channel,
+                    accountLabel: account, model: turn.model, servedModel: nil, isModelMismatch: false,
+                    effort: turn.effort, tierServed: nil, isFast: false, requestType: nil, status: status,
+                    upstreamStatus: nil, durationMs: nil, ttftMs: nil, flowMs: nil, firstReasoningMs: nil,
+                    inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens,
+                    cacheWriteTokens: usage.cacheWriteTokens, reasoningTokens: usage.reasoningTokens,
+                    costUSD: usage.costUSD, cacheSavingsUSD: usage.cacheSavingsUSD, sessionID: session,
+                    routeID: nil, stopReason: nil, tokensPerSecond: nil, isError: error
+                ), usage: usage)
             }
         }
         let kpis = LedgerKPIs(

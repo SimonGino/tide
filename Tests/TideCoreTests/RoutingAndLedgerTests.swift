@@ -552,7 +552,8 @@ struct RoutingAndLedgerTests {
         _ = try await ingestor.ingestIncremental(into: store, pricing: .init())
         files.setFile(path, Data(String(repeating: line, count: 101).utf8))
         let reads = files.readCount(path)
-        let service = TideRemoteService(store: store, ingestor: ingestor, balanceReader: .init(fileAccess: files),
+        let service = TideRemoteService(store: store, ingestor: ingestor, antigravityIngestor: .init(fileAccess: files),
+                                        balanceReader: .init(fileAccess: files),
                                         fileAccess: files, clock: clock, fetchCurrentSnapshots: { [] }, performManualRefresh: { [] })
         async let overview = service.overviewResponse()
         async let analytics = service.analyticsResponse(range: .day1, sessionLimit: 1)

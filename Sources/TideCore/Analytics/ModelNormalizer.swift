@@ -40,6 +40,18 @@ public enum ModelNormalizer {
         return cleaned
     }
 
+    /// Antigravity appends effort to model IDs. Keep this separate from general normalization:
+    /// suffixes such as "-max" can be part of the model name.
+    public static func stripTrailingEffortSuffix(_ raw: String) -> (model: String, effort: String?) {
+        let model = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = model.lowercased()
+        for effort in ["xhigh", "high", "medium", "low", "minimal", "none"] where lower.hasSuffix("-" + effort) {
+            let base = model.dropLast(effort.count + 1)
+            if !base.isEmpty { return (String(base), effort) }
+        }
+        return (model, nil)
+    }
+
     /// Generates lookup candidate keys from most specific to most general for pricing catalog lookups.
     public static func lookupCandidates(for raw: String?) -> [String] {
         guard let raw else { return [] }
@@ -74,6 +86,10 @@ public enum ModelNormalizer {
         // Strip trailing YYYYMMDD date suffix (e.g. `claude-sonnet-4-5-20250929` -> `claude-sonnet-4-5`)
         if let strippedDate = stripTrailingDateSuffix(normalized) {
             appendUnique(strippedDate)
+        }
+
+        if normalized.hasSuffix("-tiered") {
+            appendUnique(String(normalized.dropLast("-tiered".count)))
         }
 
         return candidates

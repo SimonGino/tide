@@ -8,6 +8,7 @@ public struct IngestCursor: Equatable, Sendable {
     public let fileSize: UInt64
     public let ingestedRecords: Int
     public let updatedAt: Date
+    public let lastSeenModel: String?
 
     public init(
         sourcePath: String,
@@ -15,7 +16,8 @@ public struct IngestCursor: Equatable, Sendable {
         byteOffset: UInt64,
         fileSize: UInt64,
         ingestedRecords: Int,
-        updatedAt: Date
+        updatedAt: Date,
+        lastSeenModel: String? = nil
     ) {
         self.sourcePath = sourcePath
         self.inode = inode
@@ -23,6 +25,7 @@ public struct IngestCursor: Equatable, Sendable {
         self.fileSize = fileSize
         self.ingestedRecords = ingestedRecords
         self.updatedAt = updatedAt
+        self.lastSeenModel = lastSeenModel
     }
 }
 
@@ -32,14 +35,18 @@ public struct HourlyUsageDeltaKey: Hashable, Sendable {
     public let accountLabel: String
     public let agent: String
     public let model: String
+    // Keep local transcript contributions separable if an individual log is replaced.
+    let transcriptSession: String
 
     public init(
         hourEpoch: Int64,
         provider: String,
         accountLabel: String,
         agent: String,
-        model: String
+        model: String,
+        transcriptSession: String = ""
     ) {
+        self.transcriptSession = transcriptSession
         self.hourEpoch = hourEpoch
         self.provider = provider
         self.accountLabel = accountLabel
@@ -141,6 +148,8 @@ public enum UsageHistoryStoreError: Error, Equatable, Sendable {
     case sqlFailed(String)
 }
 
+struct StaleIngestCursor: Error {}
+
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 private final class SQLiteHandle: @unchecked Sendable {
@@ -196,41 +205,89 @@ public actor UsageHistoryStore {
             openedPointer = rawHandle
         }
 
+        sqlite3_busy_timeout(openedPointer, 5_000)
         self.handle = SQLiteHandle(openedPointer)
         try Self.initializeSchema(db: openedPointer)
     }
 
     private static func initializeSchema(db: OpaquePointer) throws {
-        // Check schema version first so upgrades to v3 cleanly rebuild usage tables with cache_savings_usd
-        // while preserving quota_snapshots history.
-        var currentVersion: Int32 = 0
-        var verStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &verStmt, nil) == SQLITE_OK, let verStmt {
-            if sqlite3_step(verStmt) == SQLITE_ROW {
-                currentVersion = sqlite3_column_int(verStmt, 0)
+        // Two first opens can both hold a read lock while switching to WAL. SQLite
+        // skips the busy handler for that lock upgrade, so release and retry the PRAGMA.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while true {
+            do {
+                try execSQL(db: db, sql: "PRAGMA journal_mode=WAL;")
+                break
+            } catch {
+                guard sqlite3_errcode(db) == SQLITE_BUSY, ContinuousClock.now < deadline else { throw error }
+                sqlite3_sleep(20)
             }
-            sqlite3_finalize(verStmt)
+        }
+        try execSQL(db: db, sql: "PRAGMA synchronous=NORMAL;")
+        try execSQL(db: db, sql: "BEGIN IMMEDIATE;")
+        do {
+            try migrateSchema(db: db)
+            try execSQL(db: db, sql: "COMMIT;")
+        } catch {
+            try? execSQL(db: db, sql: "ROLLBACK;")
+            throw error
+        }
+    }
+
+    private static func migrateSchema(db: OpaquePointer) throws {
+        let supportedVersion = 4
+        // An older binary can restamp a v4 database as v3. Inspect the actual columns
+        // under the write lock, including the case where only one table needs upgrading.
+        func pragma(_ sql: String, column: Int32) throws -> [String] {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            var values: [String] = []
+            while true {
+                switch sqlite3_step(stmt) {
+                case SQLITE_ROW: values.append(String(cString: sqlite3_column_text(stmt, column)))
+                case SQLITE_DONE: return values
+                default: throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+                }
+            }
+        }
+        guard let currentVersion = try pragma("PRAGMA user_version", column: 0).first.flatMap(Int.init) else {
+            throw UsageHistoryStoreError.openFailed("Cannot read analytics database schema version")
+        }
+        guard currentVersion <= supportedVersion else {
+            throw UsageHistoryStoreError.openFailed("Unsupported analytics database schema version \(currentVersion) (maximum \(supportedVersion))")
         }
 
-        if currentVersion < 3 {
+        var hourlyColumns = try pragma("PRAGMA table_info(hourly_usage)", column: 1)
+        if currentVersion < 3 && !hourlyColumns.contains("cache_savings_usd") {
+            // Pre-v3 aggregates must be replayed to calculate cache savings. Keep quotas.
             try execSQL(db: db, sql: """
                 DROP TABLE IF EXISTS hourly_usage;
                 DROP TABLE IF EXISTS session_daily_usage;
                 DROP TABLE IF EXISTS ingest_cursors;
                 """)
+            hourlyColumns = []
+        }
+        let cursorColumns = try pragma("PRAGMA table_info(ingest_cursors)", column: 1)
+        if !cursorColumns.isEmpty && !cursorColumns.contains("last_seen_model") {
+            try execSQL(db: db, sql: "ALTER TABLE ingest_cursors ADD COLUMN last_seen_model TEXT;")
+        }
+        let rebuildHourly = !hourlyColumns.isEmpty && !hourlyColumns.contains("transcript_session")
+        if rebuildHourly {
+            try execSQL(db: db, sql: "ALTER TABLE hourly_usage RENAME TO hourly_usage_v3;")
         }
 
         let statements = """
-        PRAGMA journal_mode=WAL;
-        PRAGMA synchronous=NORMAL;
-
         CREATE TABLE IF NOT EXISTS ingest_cursors (
             source_path TEXT PRIMARY KEY,
             inode INTEGER NOT NULL,
             byte_offset INTEGER NOT NULL,
             file_size INTEGER NOT NULL,
             ingested_records INTEGER NOT NULL DEFAULT 0,
-            updated_at REAL NOT NULL
+            updated_at REAL NOT NULL,
+            last_seen_model TEXT
         );
 
         CREATE TABLE IF NOT EXISTS hourly_usage (
@@ -253,8 +310,14 @@ public actor UsageHistoryStore {
             latency_count INTEGER NOT NULL DEFAULT 0,
             ttft_ms_sum INTEGER NOT NULL DEFAULT 0,
             ttft_count INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (hour_epoch, provider, account_label, agent, model)
+            transcript_session TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (hour_epoch, provider, account_label, agent, model, transcript_session)
         );
+        \(rebuildHourly ? """
+        INSERT INTO hourly_usage SELECT *, '' FROM hourly_usage_v3;
+        DROP TABLE hourly_usage_v3;
+        """ : "")
+        CREATE INDEX IF NOT EXISTS idx_hourly_transcript ON hourly_usage(transcript_session) WHERE transcript_session <> '';
         CREATE INDEX IF NOT EXISTS idx_hourly_usage_epoch ON hourly_usage(hour_epoch);
 
         CREATE TABLE IF NOT EXISTS session_daily_usage (
@@ -291,7 +354,7 @@ public actor UsageHistoryStore {
             resets_at REAL
         );
         CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(account_id, window_id, recorded_at);
-        PRAGMA user_version = 3;
+        PRAGMA user_version = \(supportedVersion);
         """
 
         try execSQL(db: db, sql: statements)
@@ -310,27 +373,41 @@ public actor UsageHistoryStore {
     // MARK: - Cursor & Ingestion
 
     public func cursor(forSourcePath sourcePath: String) -> IngestCursor? {
-        guard let db else { return nil }
-        let sql = "SELECT source_path, inode, byte_offset, file_size, ingested_records, updated_at FROM ingest_cursors WHERE source_path = ?;"
+        try? loadCursors(sourcePath: sourcePath)[sourcePath]
+    }
+
+    public func allCursors() -> [String: IngestCursor] {
+        (try? loadCursors(sourcePath: nil)) ?? [:]
+    }
+
+    private func loadCursors(sourcePath: String?) throws -> [String: IngestCursor] {
+        guard let db else { return [:] }
+        let sql = "SELECT source_path, inode, byte_offset, file_size, ingested_records, updated_at, last_seen_model FROM ingest_cursors"
+            + (sourcePath == nil ? "" : " WHERE source_path = ?")
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return nil
+            throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
         }
         defer { sqlite3_finalize(stmt) }
-
-        bindText(stmt, index: 1, value: sourcePath)
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            return nil
+        if let sourcePath { bindText(stmt, index: 1, value: sourcePath) }
+        var result: [String: IngestCursor] = [:]
+        while true {
+            let status = sqlite3_step(stmt)
+            if status == SQLITE_DONE { return result }
+            guard status == SQLITE_ROW else {
+                throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+            }
+            let key = columnText(stmt, index: 0)
+            result[key] = IngestCursor(
+                sourcePath: key,
+                inode: UInt64(bitPattern: sqlite3_column_int64(stmt, 1)),
+                byteOffset: UInt64(max(0, sqlite3_column_int64(stmt, 2))),
+                fileSize: UInt64(max(0, sqlite3_column_int64(stmt, 3))),
+                ingestedRecords: Int(sqlite3_column_int64(stmt, 4)),
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5)),
+                lastSeenModel: sqlite3_column_text(stmt, 6).map { String(cString: $0) }
+            )
         }
-
-        return IngestCursor(
-            sourcePath: columnText(stmt, index: 0),
-            inode: UInt64(max(0, sqlite3_column_int64(stmt, 1))),
-            byteOffset: UInt64(max(0, sqlite3_column_int64(stmt, 2))),
-            fileSize: UInt64(max(0, sqlite3_column_int64(stmt, 3))),
-            ingestedRecords: Int(sqlite3_column_int64(stmt, 4)),
-            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))
-        )
     }
 
     public func applyUsageBatch(
@@ -339,12 +416,52 @@ public actor UsageHistoryStore {
         cursor: IngestCursor,
         resetUsageTables: Bool = false
     ) throws {
+        try applyUsageBatch(hourlyDeltas: hourlyDeltas, sessionDeltas: sessionDeltas,
+                            cursors: [cursor], resetUsageTables: resetUsageTables)
+    }
+
+    public func applyUsageBatch(
+        hourlyDeltas: [HourlyUsageDeltaKey: HourlyUsageDeltaValue],
+        sessionDeltas: [SessionDailyDeltaKey: SessionDailyDeltaValue],
+        cursors: [IngestCursor],
+        resetUsageTables: Bool = false,
+        replacingTranscriptSessions: [String] = [],
+        expectedCursors: [String: IngestCursor]? = nil
+    ) throws {
         guard let db else { return }
 
         try Self.execSQL(db: db, sql: "BEGIN IMMEDIATE;")
         do {
+            if let expectedCursors {
+                // A peer may have ingested the same bytes during the scan. Validate all
+                // touched paths (including absent cursors) before any deletes or upserts.
+                let current = try loadCursors(sourcePath: nil)
+                for cursor in cursors where current[cursor.sourcePath] != expectedCursors[cursor.sourcePath] {
+                    throw StaleIngestCursor()
+                }
+            }
             if resetUsageTables {
-                try Self.execSQL(db: db, sql: "DELETE FROM hourly_usage; DELETE FROM session_daily_usage;")
+                // Rotation replays Magpie only; local transcripts may no longer exist.
+                try Self.execSQL(db: db, sql: """
+                    DELETE FROM hourly_usage WHERE transcript_session = '';
+                    DELETE FROM session_daily_usage WHERE session_id NOT LIKE 'agy:%';
+                    DELETE FROM ingest_cursors WHERE source_path NOT LIKE 'agy:%';
+                    """)
+            }
+
+            for session in replacingTranscriptSessions where session.hasPrefix("agy:") {
+                for sql in ["DELETE FROM hourly_usage WHERE transcript_session = ? AND transcript_session <> '';",
+                            "DELETE FROM session_daily_usage WHERE session_id = ?;"] {
+                    var stmt: OpaquePointer?
+                    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                        throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+                    }
+                    defer { sqlite3_finalize(stmt) }
+                    bindText(stmt, index: 1, value: session)
+                    guard sqlite3_step(stmt) == SQLITE_DONE else {
+                        throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+                    }
+                }
             }
 
             if !hourlyDeltas.isEmpty {
@@ -353,9 +470,9 @@ public actor UsageHistoryStore {
                     hour_epoch, provider, account_label, agent, model,
                     calls, error_calls, input_tokens, output_tokens,
                     cache_read_tokens, cache_write_tokens, reasoning_tokens,
-                    cost_usd, cache_savings_usd, priced_calls, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(hour_epoch, provider, account_label, agent, model) DO UPDATE SET
+                    cost_usd, cache_savings_usd, priced_calls, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count, transcript_session
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(hour_epoch, provider, account_label, agent, model, transcript_session) DO UPDATE SET
                     calls = calls + excluded.calls,
                     error_calls = error_calls + excluded.error_calls,
                     input_tokens = input_tokens + excluded.input_tokens,
@@ -399,6 +516,7 @@ public actor UsageHistoryStore {
                     sqlite3_bind_int64(stmt, 17, Int64(val.latencyCount))
                     sqlite3_bind_int64(stmt, 18, val.ttftMsSum)
                     sqlite3_bind_int64(stmt, 19, Int64(val.ttftCount))
+                    bindText(stmt, index: 20, value: key.transcriptSession)
 
                     if sqlite3_step(stmt) != SQLITE_DONE {
                         throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
@@ -466,14 +584,15 @@ public actor UsageHistoryStore {
             }
 
             let cursorSQL = """
-            INSERT INTO ingest_cursors (source_path, inode, byte_offset, file_size, ingested_records, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO ingest_cursors (source_path, inode, byte_offset, file_size, ingested_records, updated_at, last_seen_model)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source_path) DO UPDATE SET
                 inode = excluded.inode,
                 byte_offset = excluded.byte_offset,
                 file_size = excluded.file_size,
                 ingested_records = excluded.ingested_records,
-                updated_at = excluded.updated_at;
+                updated_at = excluded.updated_at,
+                last_seen_model = excluded.last_seen_model;
             """
             var cursorStmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, cursorSQL, -1, &cursorStmt, nil) == SQLITE_OK, let cursorStmt else {
@@ -481,14 +600,19 @@ public actor UsageHistoryStore {
             }
             defer { sqlite3_finalize(cursorStmt) }
 
-            bindText(cursorStmt, index: 1, value: cursor.sourcePath)
-            sqlite3_bind_int64(cursorStmt, 2, Int64(bitPattern: cursor.inode))
-            sqlite3_bind_int64(cursorStmt, 3, Int64(bitPattern: cursor.byteOffset))
-            sqlite3_bind_int64(cursorStmt, 4, Int64(bitPattern: cursor.fileSize))
-            sqlite3_bind_int64(cursorStmt, 5, Int64(cursor.ingestedRecords))
-            sqlite3_bind_double(cursorStmt, 6, cursor.updatedAt.timeIntervalSince1970)
-            if sqlite3_step(cursorStmt) != SQLITE_DONE {
-                throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+            for cursor in cursors {
+                sqlite3_reset(cursorStmt)
+                sqlite3_clear_bindings(cursorStmt)
+                bindText(cursorStmt, index: 1, value: cursor.sourcePath)
+                sqlite3_bind_int64(cursorStmt, 2, Int64(bitPattern: cursor.inode))
+                sqlite3_bind_int64(cursorStmt, 3, Int64(bitPattern: cursor.byteOffset))
+                sqlite3_bind_int64(cursorStmt, 4, Int64(bitPattern: cursor.fileSize))
+                sqlite3_bind_int64(cursorStmt, 5, Int64(cursor.ingestedRecords))
+                sqlite3_bind_double(cursorStmt, 6, cursor.updatedAt.timeIntervalSince1970)
+                if let model = cursor.lastSeenModel { bindText(cursorStmt, index: 7, value: model) }
+                if sqlite3_step(cursorStmt) != SQLITE_DONE {
+                    throw UsageHistoryStoreError.sqlFailed(String(cString: sqlite3_errmsg(db)))
+                }
             }
 
             try Self.execSQL(db: db, sql: "COMMIT;")
@@ -518,11 +642,13 @@ public actor UsageHistoryStore {
         guard let db else { return [] }
         let sql = """
         SELECT hour_epoch, provider, account_label, agent, model,
-               calls, error_calls, input_tokens, output_tokens,
-               cache_read_tokens, cache_write_tokens, reasoning_tokens,
-               cost_usd, cache_savings_usd, priced_calls, latency_ms_sum, latency_count, ttft_ms_sum, ttft_count
+               SUM(calls), SUM(error_calls), SUM(input_tokens), SUM(output_tokens),
+               SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(reasoning_tokens),
+               SUM(cost_usd), SUM(cache_savings_usd), SUM(priced_calls),
+               SUM(latency_ms_sum), SUM(latency_count), SUM(ttft_ms_sum), SUM(ttft_count)
         FROM hourly_usage
         WHERE hour_epoch >= ? AND hour_epoch < ?
+        GROUP BY hour_epoch, provider, account_label, agent, model
         ORDER BY hour_epoch ASC;
         """
         var stmt: OpaquePointer?
