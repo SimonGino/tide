@@ -86,6 +86,23 @@ struct CoordinatorTests {
         #expect(r4.first?.state.isStale == false)
     }
 
+    @Test("Suspension discards a previously healthy quota and remains visible")
+    func suspensionDropsCache() async throws {
+        let payload = QuotaPayload(planBadge: "Max", windows: [.init(id: "5h", label: "5h", remainingPercent: 100)], fetchedAt: Date())
+        let suspended = AccountLoadState.accountSuspended(message: "已暂停", cached: nil)
+        let adapter = ScriptedAdapter(providerID: .claude, responses: [.loaded(payload), suspended])
+        let coordinator = QuotaRefreshCoordinator(registry: ProviderRegistry(adapters: [adapter]))
+        let account = AccountIdentity(provider: .claude, alias: "主力", source: .systemDefault)
+        let first = await coordinator.refresh(accounts: [account], manual: true)
+        #expect(first.first?.tightestPercent == 100)
+        let next = await coordinator.refresh(accounts: [account], manual: true)
+        let result = try #require(next.first)
+        #expect(result.state == suspended)
+        #expect(result.windows.isEmpty)
+        #expect(!result.shouldHideInPopover(hideUnconfigured: true))
+        #expect(AccountLoadState.accountSuspended(message: "已暂停", cached: payload).isStale)
+    }
+
     @Test("Antigravity skips frequent background auto polls but honors manual refresh")
     func antigravityLowFrequencyPolicy() async {
         let t0 = Date(timeIntervalSince1970: 1_797_220_000)

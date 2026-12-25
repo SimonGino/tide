@@ -454,12 +454,12 @@ struct RoutingAndLedgerTests {
         let states: [AccountLoadState] = [
             .loaded(payload), .loading(cached: payload), .error(message: path, cached: payload),
             .authExpired(message: email, cached: payload), .rateLimited(retryAt: nil, cached: payload),
-            .unconfigured(hint: path), .idle
+            .unconfigured(hint: path), .accountSuspended(message: email, cached: payload), .idle
         ]
         let sources: [AccountSource] = [.isolatedProfile(path: path), .externalSwitcher(tool: path, slot: email),
                                         .appKeychain(slotID: email)]
         let snapshots = states.enumerated().map { index, state in
-            AccountSnapshot(accountID: UUID(), provider: .codex, alias: index == 6 ? "主力" : email,
+            AccountSnapshot(accountID: UUID(), provider: .codex, alias: index == states.count - 1 ? "主力" : email,
                             source: sources[index % sources.count], state: state)
         }
         let result = await engine.buildOverview(snapshots: snapshots, fxRateCNY: nil, hostName: "test")
@@ -471,6 +471,8 @@ struct RoutingAndLedgerTests {
         #expect(!json.contains("alice"))
         #expect(result.hero.tightestAccountAlias == result.snapshots.first?.alias)
         #expect(result.snapshots.last?.alias == "主力")
+        #expect(result.snapshots.dropLast().last?.state == .error(message: "账号已暂停或受限，请在 Mac 上查看详情。", cached: nil))
+        #expect(!json.contains("accountSuspended"))
         #expect(result.snapshots.compactMap { $0.state.activePayload }.count == 5)
         #expect(snapshots.first?.state.activePayload?.accountEmail == email)
     }

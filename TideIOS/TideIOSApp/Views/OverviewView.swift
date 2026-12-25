@@ -356,7 +356,14 @@ struct OverviewView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if let badge = snapshot.planBadge {
+                if case .accountSuspended = snapshot.state {
+                    Text("已暂停")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.red)
+                } else if let badge = snapshot.planBadge {
                     Text(badge)
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
@@ -456,7 +463,7 @@ struct OverviewView: View {
             return "等待刷新…"
         case .unconfigured(let hint):
             return hint
-        case .authExpired(let msg, _):
+        case .authExpired(let msg, _), .accountSuspended(let msg, _):
             return msg
         case .rateLimited(let retryAt, _):
             let wait = QuotaFormatter.resetCountdown(from: Date(), to: retryAt) ?? "稍后"

@@ -211,15 +211,7 @@ public struct CodexProvider: QuotaProviderAdapter {
     private func magpieFallbackSnapshot(for account: AccountIdentity, now: Date) -> AccountSnapshot? {
         guard account.source == .systemDefault else { return nil }
         let reader = MagpieQuotaReader(fileAccess: fileAccess, quotasPath: magpieQuotasPath)
-        guard let payload = reader.latestQuota(for: .codex, now: now) else { return nil }
-        return AccountSnapshot(
-            accountID: account.id,
-            provider: .codex,
-            alias: account.alias,
-            source: account.source,
-            isActive: account.isDefaultActive,
-            state: .loaded(payload)
-        )
+        return reader.lookupQuota(for: .codex, now: now).snapshot(for: account)
     }
 
     public func fetch(account: AccountIdentity) async -> AccountSnapshot {
@@ -269,6 +261,8 @@ public struct CodexProvider: QuotaProviderAdapter {
                 return fallback
             }
             let state: AccountLoadState = switch failure.kind {
+            case .accountSuspended:
+                .accountSuspended(message: failure.message, cached: nil)
             case .authentication:
                 .authExpired(message: failure.message, cached: nil)
             case .rateLimited:

@@ -84,6 +84,8 @@ struct TideCLIMain {
                 }
             case .unconfigured(let hint):
                 print("  unconfigured: \(hint)")
+            case .accountSuspended(let message, _):
+                print("  account_suspended: \(message)")
             case .authExpired(let message, _):
                 print("  auth_expired: \(message)")
             case .rateLimited(let retryAt, _):

@@ -53,6 +53,8 @@ public struct AnalyticsQueryEngine: Sendable {
         case .loading(let cached): .loading(cached: cached.map(sanitized))
         case .loaded(let payload): .loaded(sanitized(payload))
         case .unconfigured: .unconfigured(hint: "请在 Mac 上配置账号。")
+        // Keep older iOS decoders compatible and discard any pre-suspension quota.
+        case .accountSuspended: .error(message: "账号已暂停或受限，请在 Mac 上查看详情。", cached: nil)
         case .authExpired(_, let cached): .authExpired(message: "请在 Mac 上重新登录。", cached: cached.map(sanitized))
         case .rateLimited(let retry, let cached): .rateLimited(retryAt: retry, cached: cached.map(sanitized))
         case .error(_, let cached): .error(message: "额度刷新失败，请在 Mac 上查看详情。", cached: cached.map(sanitized))

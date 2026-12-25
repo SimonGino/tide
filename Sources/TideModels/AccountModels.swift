@@ -158,6 +158,7 @@ public enum AccountLoadState: Codable, Equatable, Sendable {
     case loading(cached: QuotaPayload?)
     case loaded(QuotaPayload)
     case unconfigured(hint: String)
+    case accountSuspended(message: String, cached: QuotaPayload?)
     case authExpired(message: String, cached: QuotaPayload?)
     case rateLimited(retryAt: Date?, cached: QuotaPayload?)
     case error(message: String, cached: QuotaPayload?)
@@ -167,6 +168,7 @@ public enum AccountLoadState: Codable, Equatable, Sendable {
         case .loaded(let payload):
             return payload
         case .loading(let cached),
+             .accountSuspended(_, let cached),
              .authExpired(_, let cached),
              .rateLimited(_, let cached),
              .error(_, let cached):
@@ -178,7 +180,7 @@ public enum AccountLoadState: Codable, Equatable, Sendable {
 
     public var isStale: Bool {
         switch self {
-        case .authExpired(_, .some), .rateLimited(_, .some), .error(_, .some):
+        case .accountSuspended(_, .some), .authExpired(_, .some), .rateLimited(_, .some), .error(_, .some):
             return true
         default:
             return false
@@ -262,6 +264,7 @@ public struct ProviderGroup: Identifiable, Equatable, Sendable {
 public enum ProviderFailureKind: String, Codable, Equatable, Sendable {
     case unconfigured
     case authentication
+    case accountSuspended
     case rateLimited
     case transient
     case invalidResponse

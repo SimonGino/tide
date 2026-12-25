@@ -531,6 +531,7 @@ struct SettingsView: View {
     }
 
     private enum PrimaryAccountAction {
+        case openAppeal(URL)
         case browserLogin
         case retry(isLoading: Bool)
         case none
@@ -544,6 +545,9 @@ struct SettingsView: View {
                 : .none
         }
         switch snap.state {
+        case .accountSuspended:
+            guard account.provider == .claude, let url = URL(string: "https://claude.ai/restricted") else { return .none }
+            return .openAppeal(url)
         case .unconfigured, .authExpired:
             return appState.canStartBrowserLogin(for: account) ? .browserLogin : .none
         case .error, .rateLimited:
@@ -623,7 +627,13 @@ struct SettingsView: View {
                     )
                 }
 
-            case .none:
+            case .openAppeal, .none:
+                if case .openAppeal(let url) = primary {
+                    Button("查看申诉") { NSWorkspace.shared.open(url) }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
                 if account.isEnabled || canLogin || hasLoginCmd || account.source != .systemDefault {
                     accountOverflowMenu(
                         for: account,
@@ -699,7 +709,7 @@ struct SettingsView: View {
                 text: "\(msg)（当前显示\(age)）",
                 color: TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
             )
-        case .error(let msg, nil):
+        case .error(let msg, nil), .accountSuspended(let msg, _):
             return AccountStatusDetail(
                 text: msg,
                 color: TideTheme.fillColor(for: .low, colorScheme: colorScheme)
@@ -1021,6 +1031,9 @@ struct SettingsView: View {
             return ("已连接", tint, tint.opacity(0.14))
         case .unconfigured:
             return ("未登录", .secondary, Color.secondary.opacity(0.12))
+        case .accountSuspended:
+            let tint = TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+            return ("已暂停", tint, tint.opacity(0.14))
         case .authExpired:
             let tint = TideTheme.fillColor(for: .warning, colorScheme: colorScheme)
             return ("需登录", tint, tint.opacity(0.14))

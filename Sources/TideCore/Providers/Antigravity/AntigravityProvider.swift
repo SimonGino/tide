@@ -240,15 +240,7 @@ public struct AntigravityProvider: QuotaProviderAdapter {
             return nil
         }
         let reader = MagpieQuotaReader(fileAccess: fileAccess, quotasPath: magpieQuotasPath)
-        guard let payload = reader.latestQuota(for: .antigravity, now: now) else { return nil }
-        return AccountSnapshot(
-            accountID: account.id,
-            provider: .antigravity,
-            alias: account.alias,
-            source: account.source,
-            isActive: account.isDefaultActive,
-            state: .loaded(payload)
-        )
+        return reader.lookupQuota(for: .antigravity, now: now).snapshot(for: account)
     }
 
     public func fetch(account: AccountIdentity) async -> AccountSnapshot {
@@ -383,7 +375,9 @@ public struct AntigravityProvider: QuotaProviderAdapter {
                     alias: account.alias,
                     source: account.source,
                     isActive: account.isDefaultActive,
-                    state: .error(message: failure.message, cached: nil)
+                    state: failure.kind == .accountSuspended
+                        ? .accountSuspended(message: failure.message, cached: nil)
+                        : .error(message: failure.message, cached: nil)
                 )
             } catch {
                 return AccountSnapshot(

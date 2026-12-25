@@ -320,6 +320,21 @@ struct PopoverContentView: View {
     }
 }
 
+private struct SuspendedBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let tint = TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+        Text("已暂停")
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.14), in: Capsule())
+            .fixedSize()
+    }
+}
+
 private struct ProviderCardView: View {
     let group: ProviderGroup
     let selectedAccountID: UUID?
@@ -349,7 +364,10 @@ private struct ProviderCardView: View {
                     .foregroundStyle(.primary)
                     .fixedSize()
 
-                if isMultiAccount, multiAccountLayout == .pills, let plan = selected?.planBadge {
+                // Stacked and compact layouts label each account in its own tray.
+                if !isMultiAccount || multiAccountLayout == .pills, case .accountSuspended = selected?.state {
+                    SuspendedBadge()
+                } else if isMultiAccount, multiAccountLayout == .pills, let plan = selected?.planBadge {
                     Text(plan)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -460,7 +478,7 @@ private struct CompactAccountBriefRow: View {
                 Spacer(minLength: 0)
                 Text(summary)
                     .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(summaryColor)
                     .layoutPriority(2)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
@@ -475,16 +493,23 @@ private struct CompactAccountBriefRow: View {
         .buttonStyle(.plain)
     }
 
+    private var summaryColor: Color {
+        if case .accountSuspended = snapshot.state {
+            return TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+        }
+        return .secondary
+    }
+
     private var summary: String {
         let windows = MenuBarQuotaResolver.primaryWindows(for: snapshot)
-        if !windows.isEmpty {
+        switch snapshot.state {
+        case .accountSuspended: return "已暂停"
+        case _ where !windows.isEmpty:
             return windows.map { window in
                 let label = window.label.components(separatedBy: " · ").last ?? window.label
                 let percent = quotaDisplayMode.displayedPercent(fromRemaining: window.remainingPercent)
                 return "\(label) \(QuotaFormatter.percentString(percent))"
             }.joined(separator: " · ")
-        }
-        switch snapshot.state {
         case .idle, .loading: return "获取中…"
         case .authExpired: return "需登录"
         case .unconfigured: return "未配置"
@@ -545,19 +570,20 @@ private struct AccountPillSwitcher: View {
         HStack(spacing: 4) {
             ForEach(accounts) { account in
                 let isSelected = account.accountID == selectedID
-                let severity = account.tightestSeverity(lowThreshold: lowThresholdPercent)
                 Button {
                     onSelect(account.accountID)
                 } label: {
                     HStack(spacing: 4) {
-                        Circle()
-                            .fill(TideTheme.fillColor(for: severity, colorScheme: colorScheme))
-                            .frame(width: 5, height: 5)
+                        AccountStatusDot(snapshot: account, lowThresholdPercent: lowThresholdPercent)
                         Text(account.alias.isEmpty ? "默认" : account.alias)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .frame(maxWidth: 90)
-                        if let percent = account.tightestPercent {
+                        if case .accountSuspended = account.state {
+                            Text("已暂停")
+                                .foregroundStyle(TideTheme.fillColor(for: .low, colorScheme: colorScheme))
+                                .fixedSize()
+                        } else if let percent = account.tightestPercent {
                             Text(QuotaFormatter.percentString(quotaDisplayMode.displayedPercent(fromRemaining: percent)))
                                 .monospacedDigit()
                         }
@@ -593,6 +619,9 @@ private struct AccountStatusDot: View {
     }
 
     private var color: Color {
+        if case .accountSuspended = snapshot.state {
+            return TideTheme.fillColor(for: .low, colorScheme: colorScheme)
+        }
         if !snapshot.windows.isEmpty {
             return TideTheme.fillColor(for: snapshot.tightestSeverity(lowThreshold: lowThresholdPercent), colorScheme: colorScheme)
         }
@@ -629,7 +658,9 @@ private struct AccountMetricsTray: View {
 
                     Spacer(minLength: 4)
 
-                    if let plan = snapshot.planBadge {
+                    if case .accountSuspended = snapshot.state {
+                        SuspendedBadge()
+                    } else if let plan = snapshot.planBadge {
                         Text(plan)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
@@ -717,7 +748,7 @@ private struct AccountMetricsTray: View {
             let wait = QuotaFormatter.resetCountdown(from: now, to: retryAt) ?? "稍后"
             let age = QuotaFormatter.cacheAgeString(from: payload.fetchedAt, now: now)
             return StaleBannerInfo(text: "接口限流中（\(age)，\(wait)后重试）", action: .retry)
-        case .authExpired(let msg, .some(let payload)):
+        case .authExpired(let msg, .some(let payload)), .accountSuspended(let msg, .some(let payload)):
             let age = QuotaFormatter.cacheAgeString(from: payload.fetchedAt, now: now)
             return StaleBannerInfo(text: "\(msg)（\(age)）", action: .openSettings)
         case .error(let msg, .some(let payload)):
@@ -763,11 +794,12 @@ private struct AccountMetricsTray: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
             }
-        case .authExpired(let msg, _):
+        case .accountSuspended(let msg, _), .authExpired(let msg, _):
+            let suspended = if case .accountSuspended = snapshot.state { true } else { false }
             HStack(alignment: .center, spacing: 8) {
-                Label(msg, systemImage: "exclamationmark.triangle.fill")
+                Label(msg, systemImage: suspended ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(TideTheme.fillColor(for: .warning, colorScheme: colorScheme))
+                    .foregroundStyle(TideTheme.fillColor(for: suspended ? .low : .warning, colorScheme: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Button("去设置", action: onOpenSettings)

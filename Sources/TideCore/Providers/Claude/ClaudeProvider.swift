@@ -35,11 +35,27 @@ private struct ClaudeCredentialsFile: Decodable {
 }
 
 public struct ClaudeUsageMapper: Sendable {
+    static let suspendedMessage = "Claude 账号已暂停或受限，请前往 claude.ai/restricted 查看详情或申诉。"
+
+    public static func isAccountSuspendedMessage(_ text: String) -> Bool {
+        let normalized = text.lowercased()
+            .replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: " has been ", with: " ")
+            .replacingOccurrences(of: " is ", with: " ")
+        return ["claude.ai/restricted", "can't use claude", "account on hold", "account suspended",
+                "account disabled", "account banned", "account restricted", "organization disabled",
+                "organization suspended", "organization restricted"].contains { normalized.contains($0) }
+    }
+
     public static func map(
         response: HTTPResponse,
         credentials: ClaudeOAuthCredentials,
         now: Date
     ) throws -> QuotaPayload {
+        if response.statusCode == 403, isAccountSuspendedMessage(String(decoding: response.body, as: UTF8.self)) {
+            throw ProviderFailure(.accountSuspended, suspendedMessage)
+        }
         if response.statusCode == 401 || response.statusCode == 403 {
             throw ProviderFailure(.authentication, "Claude 登录已过期，请运行 claude 重新登录或在设置中更新。")
         }
@@ -298,15 +314,7 @@ public struct ClaudeProvider: QuotaProviderAdapter {
     private func magpieFallbackSnapshot(for account: AccountIdentity, now: Date) -> AccountSnapshot? {
         guard account.source == .systemDefault else { return nil }
         let reader = MagpieQuotaReader(fileAccess: fileAccess, quotasPath: magpieQuotasPath)
-        guard let payload = reader.latestQuota(for: .claude, now: now) else { return nil }
-        return AccountSnapshot(
-            accountID: account.id,
-            provider: .claude,
-            alias: account.alias,
-            source: account.source,
-            isActive: account.isDefaultActive,
-            state: .loaded(payload)
-        )
+        return reader.lookupQuota(for: .claude, now: now).snapshot(for: account)
     }
 
     public func fetch(account: AccountIdentity) async -> AccountSnapshot {
@@ -374,6 +382,8 @@ public struct ClaudeProvider: QuotaProviderAdapter {
                 return fallback
             }
             let state: AccountLoadState = switch failure.kind {
+            case .accountSuspended:
+                .accountSuspended(message: failure.message, cached: nil)
             case .authentication:
                 .authExpired(message: failure.message, cached: nil)
             case .rateLimited:

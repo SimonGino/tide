@@ -151,6 +151,8 @@ public actor QuotaRefreshCoordinator {
             fresh.state
         case .rateLimited(let retryAt, _):
             .rateLimited(retryAt: retryAt, cached: previousPayload)
+        case .accountSuspended(let msg, let cached):
+            .accountSuspended(message: msg, cached: cached)
         case .authExpired(let msg, _):
             .authExpired(message: msg, cached: previousPayload)
         case .error(let msg, _):
@@ -173,7 +175,7 @@ public actor QuotaRefreshCoordinator {
             transientFailureCountByAccount[fresh.accountID] = nextCount
             let backoff = policy.backoffDuration(forFailureCount: nextCount)
             retryNotBeforeByAccount[fresh.accountID] = finishedAt.addingTimeInterval(backoff)
-        case .unconfigured, .authExpired, .idle, .loading:
+        case .unconfigured, .authExpired, .accountSuspended, .idle, .loading:
             retryNotBeforeByAccount.removeValue(forKey: fresh.accountID)
             transientFailureCountByAccount.removeValue(forKey: fresh.accountID)
             lastAutoFetchByAccount[fresh.accountID] = finishedAt

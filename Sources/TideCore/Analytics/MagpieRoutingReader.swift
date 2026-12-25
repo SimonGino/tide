@@ -248,20 +248,36 @@ public struct MagpieRoutingReader: Sendable {
     }
 
     private func forEachRecord(on date: String, visit: (LogObject) -> Void) {
-        guard let path = filePath(for: date), let data = MagpieLog.read(path, via: fileAccess) else { return }
-        // Appended corrections supersede earlier rows for both day stats and context samples.
-        // Scan backwards so we retain only IDs, not a full day's parsed dictionaries.
+        forEachRecentRecord(on: date, requireID: true) { line, _, _ in visit(line) }
+    }
+
+    // Appended corrections supersede earlier rows. Quota status records may lack analytics IDs.
+    func forEachRecentRecord(
+        on date: String, requireID: Bool = false,
+        shouldParseLine: ((Data.SubSequence) -> Bool)? = nil,
+        visit: (LogObject, Date, inout Bool) -> Void
+    ) {
+        guard MagpieLog.validDay(date), let path = filePath(for: date),
+              let data = MagpieLog.read(path, via: fileAccess) else { return }
         var seen = Set<Int64>()
         var end = data.endIndex
+        let newline = Data([10])
         while end > data.startIndex {
-            let separator = data[..<end].lastIndex(of: 10)
-            let start = separator.map { $0 + 1 } ?? data.startIndex
-            defer { end = separator ?? data.startIndex }
-            guard start < end,
-                  let line = try? JSONSerialization.jsonObject(with: data[start..<end]) as? LogObject,
-                  let id = line["id"] as? Int64 ?? line["seq"] as? Int64,
-                  FastRFC3339Parser.parse(line.string("time")) != nil, seen.insert(id).inserted else { continue }
-            visit(line)
+            let separator = data.range(of: newline, options: .backwards, in: data.startIndex..<end)
+            let start = separator?.upperBound ?? data.startIndex
+            defer { end = separator?.lowerBound ?? data.startIndex }
+            guard start < end else { continue }
+            let raw = data[start..<end]
+            guard shouldParseLine?(raw) ?? true,
+                  let line = try? JSONSerialization.jsonObject(with: raw) as? LogObject else { continue }
+            let fallbackTime = requireID ? nil : (line.string("t") ?? line.string("at"))
+            guard let time = FastRFC3339Parser.parse(line.string("time") ?? fallbackTime) else { continue }
+            if let id = line["id"] as? Int64 ?? line["seq"] as? Int64 {
+                guard seen.insert(id).inserted else { continue }
+            } else if requireID { continue }
+            var stop = false
+            visit(line, time, &stop)
+            if stop { break }
         }
     }
 
