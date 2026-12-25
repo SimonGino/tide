@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${1:-${TIDE_VERSION:-0.2.0}}"
+VERSION="${1:-${TIDE_VERSION:-0.3.0}}"
 VERSION="${VERSION#v}"
 ARCH="$(uname -m)"
 

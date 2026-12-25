@@ -39,7 +39,7 @@ public actor TideRemoteService: RemoteAPIDataProvider {
         fileAccess: FileAccessing = LocalFileAccessor(),
         clock: ClockProviding = SystemClock(),
         liveTraceClient: MagpieLiveTraceClient? = nil,
-        serverVersion: String = "0.2.0",
+        serverVersion: String = "0.3.0",
         hostName: String = ProcessInfo.processInfo.hostName,
         modelsPath: String = MagpiePricingCatalog.defaultModelsPath,
         fxRatePath: String = MagpiePricingCatalog.defaultFXRatePath,
